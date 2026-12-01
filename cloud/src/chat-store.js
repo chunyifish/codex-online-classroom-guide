@@ -30,11 +30,17 @@ export function ensureChatSchema(sql) {
       name TEXT NOT NULL,
       teacher INTEGER NOT NULL,
       text TEXT NOT NULL,
-      at TEXT NOT NULL
+      at TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'message'
     );
     CREATE INDEX IF NOT EXISTS idx_chat_messages_room_seq
       ON chat_messages (room, seq);
   `);
+  try {
+    sql.exec("ALTER TABLE chat_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'message'");
+  } catch {
+    // Column already exists on newly created or migrated databases.
+  }
 }
 
 export async function createChatArchive(sql, room, title, teacherResume) {
@@ -57,13 +63,14 @@ export function chatArchiveInfo(sql, room) {
 
 export function appendChat(sql, room, message) {
   sql.exec(
-    'INSERT OR IGNORE INTO chat_messages (id, room, name, teacher, text, at) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT OR IGNORE INTO chat_messages (id, room, name, teacher, text, at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)',
     message.id,
     room,
     message.name,
     message.teacher ? 1 : 0,
     message.text,
     message.at,
+    message.announcement ? 'announcement' : 'message',
   );
 }
 
@@ -78,7 +85,7 @@ export async function exportChat(sql, room, resume) {
   }
   if (diff !== 0) return null;
   const rows = sql.exec(
-    'SELECT id, name, teacher, text, at FROM chat_messages WHERE room = ? ORDER BY seq ASC',
+    'SELECT id, name, teacher, text, at, kind FROM chat_messages WHERE room = ? ORDER BY seq ASC',
     room,
   ).toArray();
   return {
@@ -89,6 +96,7 @@ export async function exportChat(sql, room, resume) {
       teacher: Boolean(row.teacher),
       text: row.text,
       at: row.at,
+      ...(row.kind === 'announcement' ? { announcement: true } : {}),
     })),
   };
 }

@@ -324,7 +324,7 @@ async function handle(req, res) {
         creatingClasses--;
         if (fixedTeacher) fixedClassOpening = false;
       }
-      room.lesson = { title, identities: new Map(), version: 0, poll: null, messages: [], ended: false,
+      room.lesson = { title, identities: new Map(), version: 0, poll: null, pinnedAnnouncement: null, messages: [], ended: false,
         closing: false, chatWrites: Promise.resolve(), pendingChats: new Map() };
       room.lesson.mainMedia = createClassroomMedia(room.id);
       room.lesson.timeout = setTimeout(() => endClass(room), CLASS_TTL).unref();
@@ -401,8 +401,16 @@ async function handle(req, res) {
 
 function classroomSnapshot(member) {
   const { room, identity } = member;
-  const { title, poll, wordCloud, version } = room.lesson;
-  const snapshot = { type: 'classroom', title, teacher: identity.teacher, version, survey: null, wordCloud: null };
+  const { title, poll, wordCloud, pinnedAnnouncement, version } = room.lesson;
+  const snapshot = {
+    type: 'classroom',
+    title,
+    teacher: identity.teacher,
+    version,
+    survey: null,
+    wordCloud: null,
+    pinnedAnnouncement: pinnedAnnouncement ?? null,
+  };
   if (wordCloud) {
     const { id, question, open, words, submissions } = wordCloud;
     snapshot.wordCloud = { id, question, open, words: [...words.values()], submitted: submissions.has(identity) };
@@ -645,22 +653,49 @@ async function handleClassroom(res, path, member, data) {
     return reply(res, 409, { error: '請回主教室使用這項功能。' });
   }
   if (path === '/class-chat') {
+    if (data.action === 'unpin') {
+      if (!identity.teacher) return reply(res, 403, { error: '只有開課教師可以管理置頂公告。' });
+      lesson.pinnedAnnouncement = null;
+      lesson.version++;
+      updateClassroom(room);
+      return reply(res, 200, classroomSnapshot(member));
+    }
+    if (data.action === 'pin') {
+      if (!identity.teacher) return reply(res, 403, { error: '只有開課教師可以管理置頂公告。' });
+      const target = lesson.messages.find(message => message.id === data.messageId);
+      if (!target) return reply(res, 404, { error: '找不到要置頂的訊息。' });
+      lesson.pinnedAnnouncement = { id: target.id, name: target.name, text: target.text, at: target.at };
+      lesson.version++;
+      updateClassroom(room);
+      return reply(res, 200, classroomSnapshot(member));
+    }
+    const announcement = data.announcement === true;
+    if ((announcement || data.pin === true) && !identity.teacher) {
+      return reply(res, 403, { error: '只有開課教師可以發送或置頂公告。' });
+    }
     const text = typeof data.text === 'string' ? data.text.trim() : '';
     if (!text || text.length > 500) return reply(res, 400, { error: '請輸入 1 到 500 字的留言。' });
     const previous = lesson.messages.find(message => message.id === data.id);
-    if (previous) return reply(res, 200, {});
+    if (previous) return reply(res, 200, announcement ? classroomSnapshot(member) : {});
     if (typeof data.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(data.id)) {
       return reply(res, 400, { error: '無效的留言。' });
     }
     const pending = lesson.pendingChats.get(data.id);
     if (pending) {
       await pending;
-      return reply(res, 200, {});
+      return reply(res, 200, announcement ? classroomSnapshot(member) : {});
     }
     const now = Date.now();
     if (now - (identity.lastChat ?? 0) < 400) return reply(res, 429, { error: '請稍候再送出留言。' });
     identity.lastChat = now;
-    const message = { id: data.id, name: identity.name, teacher: identity.teacher, text, at: new Date(now).toISOString() };
+    const message = {
+      id: data.id,
+      name: identity.name,
+      teacher: identity.teacher,
+      text,
+      at: new Date(now).toISOString(),
+      ...(announcement ? { announcement: true } : {}),
+    };
     const write = lesson.chatWrites.then(async () => {
       await appendChat(room.id, message);
       lesson.messages.push(message);
@@ -670,6 +705,11 @@ async function handleClassroom(res, path, member, data) {
         if (queued.length >= CHAT_LIMIT) recipient.events.splice(recipient.events.indexOf(queued[0]), 1);
         send(recipient, { type: 'class-chat', message });
       }
+      if (announcement && data.pin !== false) {
+        lesson.pinnedAnnouncement = { id: message.id, name: message.name, text: message.text, at: message.at };
+        lesson.version++;
+        updateClassroom(room);
+      }
     });
     lesson.pendingChats.set(data.id, write);
     lesson.chatWrites = write.catch(() => {});
@@ -678,7 +718,7 @@ async function handleClassroom(res, path, member, data) {
     } finally {
       lesson.pendingChats.delete(data.id);
     }
-    return reply(res, 200, {});
+    return reply(res, 200, announcement ? classroomSnapshot(member) : {});
   }
   if (path === '/class-vote') {
     if (identity.teacher) return reply(res, 403, { error: '只有學生可以投票。' });

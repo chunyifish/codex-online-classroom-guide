@@ -86,8 +86,8 @@ function configureChatExport(id) {
       const format = new Intl.DateTimeFormat('zh-TW', {
         dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Taipei', hourCycle: 'h23',
       });
-      const lines = messages.map(({ at, name, teacher, text }) =>
-        format.format(new Date(at)) + ' [' + (teacher ? '老師' : '學生') + '] ' + name + '：' + text);
+      const lines = messages.map(({ at, name, teacher, announcement, text }) =>
+        format.format(new Date(at)) + ' [' + (announcement ? '老師公告' : teacher ? '老師' : '學生') + '] ' + name + '：' + text);
       download(new Blob([title, '\r\n台灣時間\r\n\r\n', lines.join('\r\n\r\n')],
         { type: 'text/plain;charset=utf-8' }), title, '課堂留言.txt');
     } catch (error) {
@@ -119,6 +119,9 @@ function showClassEntry(title) {
   classroomEntry = true;
   useClassroomTitle();
   view.entry.closest('.entry-layout').classList.toggle('teacher-home', !title);
+  view['entry-role-badge'].hidden = false;
+  view['entry-role-badge'].textContent = title ? '學生入班' : '教師開課';
+  view['entry-role-badge'].dataset.role = title ? 'student' : 'teacher';
   view['entry-title'].textContent = title ? '進入課堂' : '建立課堂';
   view.enter.textContent = title ? '進入課堂' : '開始上課';
   view['join-lesson-title'].hidden = !title;
@@ -126,6 +129,17 @@ function showClassEntry(title) {
   view['lesson-title-field'].hidden = Boolean(title);
   view['lesson-title'].disabled = Boolean(title);
   view['lesson-title'].required = !title;
+}
+
+if (view['toggle-teacher-code']) {
+  view['toggle-teacher-code'].addEventListener('click', () => {
+    const input = view['fixed-teacher-code'];
+    const showing = input.type === 'text';
+    input.type = showing ? 'password' : 'text';
+    view['toggle-teacher-code'].textContent = showing ? '顯示' : '隱藏';
+    view['toggle-teacher-code'].setAttribute('aria-pressed', String(!showing));
+    view['toggle-teacher-code'].setAttribute('aria-label', showing ? '顯示密碼' : '隱藏密碼');
+  });
 }
 
 function useClassroomTitle() {

@@ -10,7 +10,7 @@ function createMockSql() {
   return {
     exec(query, ...params) {
       const q = query.trim();
-      if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) {
+      if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX') || q.startsWith('ALTER TABLE')) {
         return { toArray: () => [] };
       }
       if (q.startsWith('INSERT INTO chat_archives')) {
@@ -24,13 +24,13 @@ function createMockSql() {
         return { toArray: () => (row ? [row] : []) };
       }
       if (q.startsWith('INSERT OR IGNORE INTO chat_messages')) {
-        const [id, room, name, teacher, text, at] = params;
+        const [id, room, name, teacher, text, at, kind = 'message'] = params;
         if (!messages.some(m => m.id === id)) {
-          messages.push({ seq: messages.length + 1, id, room, name, teacher, text, at });
+          messages.push({ seq: messages.length + 1, id, room, name, teacher, text, at, kind });
         }
         return { toArray: () => [] };
       }
-      if (q.startsWith('SELECT id, name, teacher, text, at FROM chat_messages')) {
+      if (q.startsWith('SELECT id, name, teacher, text, at')) {
         const room = params[0];
         return { toArray: () => messages.filter(m => m.room === room) };
       }
@@ -263,6 +263,37 @@ test('Worker 靜態 HTML 注入明亮主題與固定入口路徑改寫', async (
   assert.match(teacherHtml, /<form id="entry">/);
 });
 
+test('Worker 透過選用環境變數注入自訂單位抬頭與標誌', async () => {
+  const sampleHtml = [
+    '<!doctype html><html><head><script>document.title = \'同步教室｜線上同步教學平台\';</script>',
+    '<link href="/style.css"><script src="/app.js"></script></head><body>',
+    '<span class="classroom-brand brand-fallback" id="classroom-brand" hidden>',
+    '<span id="classroom-brand-unit">同步教室</span></span>',
+    '<form id="entry"></form><section id="fixed-wait" class="activity-panel" hidden>',
+    '<p id="fixed-wait-detail">這是同步教室的固定學生入口。</p></section></body></html>',
+  ].join('');
+  const env = {
+    CLASSROOM_DEFAULT_THEME: 'light',
+    CLASSROOM_BRAND_UNIT: '國立臺北大學師培中心',
+    CLASSROOM_BRAND_LOGO: 'https://example.edu.tw/logo.png',
+    ASSETS: {
+      async fetch() {
+        return new Response(sampleHtml, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+      },
+    },
+    CLASSROOM: {
+      idFromName: () => 'main',
+      get: () => ({ fetch: () => new Response('{}') }),
+    },
+  };
+  const res = await worker.fetch(new Request('https://classroom.workers.dev/ntputec/teacher'), env);
+  const html = await res.text();
+  assert.match(html, /國立臺北大學師培中心｜線上同步教學平台/);
+  assert.match(html, /id="classroom-brand-unit">國立臺北大學師培中心</);
+  assert.match(html, /這是國立臺北大學師培中心的固定學生入口。/);
+  assert.match(html, /<span class="classroom-brand" id="classroom-brand" hidden><img src="https:\/\/example\.edu\.tw\/logo\.png"/);
+});
+
 test('建立 Realtime 影音工作階段時送出無主體的 POST，並清除憑證尾端換行', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () =>
     Response.json({ sessionId: 'test-session' }));
@@ -299,4 +330,64 @@ test('申請 TURN 憑證時清除 Key ID 和權杖尾端換行，並保留 JSON 
     'Content-Type': 'application/json',
   });
   assert.deepEqual(JSON.parse(options.body), { ttl: 86400 });
+});
+
+test('教師專屬公告與置頂權限驗證：學生無法發送或管理公告，晚進學生可看到置頂公告', async () => {
+  const { call } = createHarness();
+  const teacher = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '李老師', title: '公告測試課',
+  })).json;
+  const student = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生甲' })).json;
+
+  // 學生不能發送教師公告或置頂
+  let res = await call('/ntputec/class-chat', 'POST', {
+    token: student.token, id: crypto.randomUUID(), text: '冒充公告', announcement: true,
+  });
+  assert.equal(res.status, 403);
+
+  res = await call('/ntputec/class-chat', 'POST', {
+    token: student.token, action: 'unpin',
+  });
+  assert.equal(res.status, 403);
+
+  // 教師發送公告（預設同時置頂）
+  const annId = crypto.randomUUID();
+  res = await call('/ntputec/class-chat', 'POST', {
+    token: teacher.token, id: annId, text: '簡報連結：https://example.edu.tw/slides', announcement: true, pin: true,
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.pinnedAnnouncement.id, annId);
+  assert.equal(res.json.pinnedAnnouncement.text, '簡報連結：https://example.edu.tw/slides');
+
+  // 學生即時收到公告訊息與置頂狀態更新
+  const studentEvents = (await call('/ntputec/events', 'POST', { token: student.token })).json.events;
+  const chatEvent = studentEvents.find(e => e.type === 'class-chat');
+  const classroomEvent = studentEvents.find(e => e.type === 'classroom');
+  assert.equal(chatEvent.message.announcement, true);
+  assert.equal(classroomEvent.pinnedAnnouncement.id, annId);
+
+  // 晚進教室的學生一進入就看到置頂公告
+  const lateStudent = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生乙' })).json;
+  assert.equal(lateStudent.classroom.pinnedAnnouncement.id, annId);
+
+  // 學生不能取消置頂，也不能重新置頂
+  res = await call('/ntputec/class-chat', 'POST', { token: student.token, action: 'pin', messageId: annId });
+  assert.equal(res.status, 403);
+
+  // 教師可以取消置頂，再重新置頂原訊息
+  res = await call('/ntputec/class-chat', 'POST', { token: teacher.token, action: 'unpin' });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.pinnedAnnouncement, null);
+
+  res = await call('/ntputec/class-chat', 'POST', { token: teacher.token, action: 'pin', messageId: annId });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.pinnedAnnouncement.id, annId);
+
+  // 匯出留言保留公告標記
+  const exported = await call('/ntputec/class-chat-export', 'POST', { room: teacher.room, resume: teacher.resume });
+  assert.equal(exported.status, 200);
+  assert.equal(exported.json.messages.length, 1);
+  assert.equal(exported.json.messages[0].announcement, true);
+
+  await call('/ntputec/class-end', 'POST', { token: teacher.token });
 });

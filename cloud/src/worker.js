@@ -18,6 +18,41 @@ function hasPrefix(pathname, prefix) {
   return pathname === prefix || pathname.startsWith(prefix + '/');
 }
 
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function applyBrandOverrides(html, env) {
+  let out = html;
+  const unit = typeof env.CLASSROOM_BRAND_UNIT === 'string' ? env.CLASSROOM_BRAND_UNIT.trim() : '';
+  if (unit) {
+    const safeUnit = escapeHtml(unit);
+    out = out
+      .replace('同步教室｜線上同步教學平台', `${safeUnit}｜線上同步教學平台`)
+      .replace('id="classroom-brand-unit">同步教室<', `id="classroom-brand-unit">${safeUnit}<`)
+      .replace('這是同步教室的固定學生入口。', `這是${safeUnit}的固定學生入口。`);
+  }
+  const logoRaw = typeof env.CLASSROOM_BRAND_LOGO === 'string' ? env.CLASSROOM_BRAND_LOGO.trim() : '';
+  if (logoRaw) {
+    try {
+      const parsed = new URL(logoRaw);
+      if (parsed.protocol === 'https:') {
+        const imgTag = `<img src="${escapeHtml(parsed.href)}" width="44" height="44" alt="" loading="lazy" referrerpolicy="no-referrer">`;
+        out = out.replace(
+          '<span class="classroom-brand brand-fallback" id="classroom-brand" hidden>',
+          `<span class="classroom-brand" id="classroom-brand" hidden>${imgTag}`,
+        );
+      }
+    } catch { /* Ignore invalid logo URLs and keep the fallback emblem. */ }
+  }
+  return out;
+}
+
 function securityHeaders(contentType) {
   return {
     'Content-Type': contentType,
@@ -61,6 +96,7 @@ export default {
       if (useLight) {
         html = html.replace(/<html(?=\s|>)/i, '<html data-classroom-theme="light"');
       }
+      html = applyBrandOverrides(html, env);
       if (isFixed) {
         const assetBase = routePrefix;
         html = html

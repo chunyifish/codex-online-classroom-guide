@@ -1,6 +1,53 @@
 const draftKey = 'classroom-poll-draft';
 let temporaryDraft;
 
+const chatTimeFormat = new Intl.DateTimeFormat('zh-TW', {
+  hour: '2-digit',
+  minute: '2-digit',
+  timeZone: 'Asia/Taipei',
+  hourCycle: 'h23',
+});
+
+function formatChatTime(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? '' : chatTimeFormat.format(date);
+}
+
+function appendLinkedText(container, text) {
+  container.replaceChildren();
+  const urlPattern = /https?:\/\/[^\s<>]+/g;
+  let lastIndex = 0;
+  for (const match of text.matchAll(urlPattern)) {
+    const start = match.index ?? 0;
+    if (start > lastIndex) container.append(document.createTextNode(text.slice(lastIndex, start)));
+    let raw = match[0];
+    let trailing = '';
+    while (raw.length > 1 && /[.,!?;:)\]}，。！？；：）】》」』]$/.test(raw)) {
+      trailing = raw.slice(-1) + trailing;
+      raw = raw.slice(0, -1);
+    }
+    let validUrl = null;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') validUrl = parsed.href;
+    } catch { /* Treat malformed URLs as plain text. */ }
+    if (validUrl) {
+      const link = document.createElement('a');
+      link.href = validUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = raw;
+      container.append(link);
+    } else {
+      container.append(document.createTextNode(raw));
+    }
+    if (trailing) container.append(document.createTextNode(trailing));
+    lastIndex = start + match[0].length;
+  }
+  if (lastIndex < text.length) container.append(document.createTextNode(text.slice(lastIndex)));
+}
+
 function readDraft() {
   if (temporaryDraft !== undefined) return temporaryDraft;
   try {
@@ -127,6 +174,50 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
   view['cloud-topic'].value = '';
   view['cloud-word'].value = '';
   view['chat-messages'].replaceChildren();
+  if (view['chat-announcement-bar']) {
+    view['chat-announcement-bar'].hidden = !teacher;
+    view['chat-as-announcement'].checked = false;
+  }
+
+  function syncComposerMode() {
+    const announcing = teacher && Boolean(view['chat-as-announcement']?.checked);
+    view['chat-form'].classList.toggle('is-announcement-mode', announcing);
+    view['send-chat'].textContent = announcing ? '發送公告' : '送出';
+    view['chat-text'].placeholder = announcing
+      ? '輸入教師公告…（將醒目顯示並置頂於聊天室）'
+      : '輸入留言…（Enter 送出，Shift+Enter 換行）';
+  }
+  syncComposerMode();
+  if (view['chat-as-announcement']) {
+    view['chat-as-announcement'].onchange = syncComposerMode;
+  }
+
+  function syncPinnedButtons() {
+    const pinnedId = current.pinnedAnnouncement?.id ?? null;
+    for (const button of view['chat-messages'].querySelectorAll('.chat-pin-action')) {
+      const isPinned = button.dataset.messageId === pinnedId;
+      button.textContent = isPinned ? '已置頂' : '置頂';
+      button.disabled = isPinned;
+    }
+  }
+
+  function renderPinnedAnnouncement(pinned) {
+    const box = view['pinned-announcement'];
+    if (!box) return;
+    box.hidden = !pinned;
+    if (!pinned) {
+      view['pinned-announcement-meta'].textContent = '';
+      view['pinned-announcement-text'].replaceChildren();
+      view['unpin-announcement'].hidden = true;
+      syncPinnedButtons();
+      return;
+    }
+    const time = formatChatTime(pinned.at);
+    view['pinned-announcement-meta'].textContent = pinned.name + (time ? ' · ' + time : '');
+    appendLinkedText(view['pinned-announcement-text'], pinned.text);
+    view['unpin-announcement'].hidden = !teacher;
+    syncPinnedButtons();
+  }
 
   function panelLabels() {
     view['show-chat'].hidden = inBreakout || !supported;
@@ -198,12 +289,52 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
     const list = view['chat-messages'];
     const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
     const item = document.createElement('li');
+    item.className = 'chat-item';
+    if (message.teacher) item.classList.add('is-teacher');
+    if (message.announcement) item.classList.add('is-announcement');
+    const meta = document.createElement('div');
+    meta.className = 'chat-meta';
     const author = document.createElement('strong');
-    author.textContent = message.name + (message.teacher ? '（教師）' : '');
+    author.textContent = message.name;
+    meta.append(author);
+    if (message.announcement) {
+      const badge = document.createElement('span');
+      badge.className = 'chat-badge chat-badge-announcement';
+      badge.textContent = '教師公告';
+      meta.append(badge);
+    } else if (message.teacher) {
+      const badge = document.createElement('span');
+      badge.className = 'chat-badge chat-badge-teacher';
+      badge.textContent = '教師';
+      meta.append(badge);
+    }
+    const timeText = formatChatTime(message.at);
+    if (timeText) {
+      const time = document.createElement('time');
+      time.className = 'chat-time';
+      time.dateTime = message.at;
+      time.textContent = timeText;
+      meta.append(time);
+    }
+    if (teacher) {
+      const pinButton = document.createElement('button');
+      pinButton.type = 'button';
+      pinButton.className = 'chat-pin-action';
+      pinButton.dataset.messageId = message.id;
+      const isPinned = current.pinnedAnnouncement?.id === message.id;
+      pinButton.textContent = isPinned ? '已置頂' : '置頂';
+      pinButton.disabled = isPinned;
+      pinButton.onclick = () => run(pinButton, async () => {
+        const result = await post('/class-chat', { action: 'pin', messageId: message.id });
+        if (result?.type === 'classroom') render(result);
+      });
+      meta.append(pinButton);
+    }
     const text = document.createElement('p');
-    text.textContent = message.text;
+    text.className = 'chat-text';
+    appendLinkedText(text, message.text);
     item.dataset.message = message.id;
-    item.append(author, text);
+    item.append(meta, text);
     list.append(item);
     if (list.children.length > 100) {
       seen.delete(list.firstElementChild.dataset.message);
@@ -228,6 +359,7 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
   function render(snapshot) {
     if (closed || snapshot.version < current.version) return;
     current = snapshot;
+    renderPinnedAnnouncement(snapshot.pinnedAnnouncement ?? null);
     renderCloud(snapshot.wordCloud);
     const survey = snapshot.survey;
     const running = Boolean(survey?.open);
@@ -382,14 +514,41 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
   view['close-cloud'].onclick = () => run(view['close-cloud'], async () => render(await wordCloudAction({
     action: 'close', cloud: current.wordCloud.id,
   })));
+  for (const closeId of ['close-chat', 'close-poll-panel', 'close-cloud-panel']) {
+    if (view[closeId]) view[closeId].onclick = () => showPanel(null);
+  }
+  if (view['unpin-announcement']) {
+    view['unpin-announcement'].onclick = () => run(view['unpin-announcement'], async () => {
+      const result = await post('/class-chat', { action: 'unpin' });
+      if (result?.type === 'classroom') render(result);
+    });
+  }
+  view['chat-text'].onkeydown = event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      view['chat-form'].requestSubmit();
+    }
+  };
   view['chat-form'].onsubmit = event => {
     event.preventDefault();
     const text = view['chat-text'].value.trim();
     if (!text) return;
-    if (chatRequest?.text !== text) chatRequest = { id: crypto.randomUUID(), text };
+    const announcement = teacher && Boolean(view['chat-as-announcement']?.checked);
+    if (chatRequest?.text !== text || Boolean(chatRequest?.announcement) !== announcement) {
+      chatRequest = {
+        id: crypto.randomUUID(),
+        text,
+        ...(announcement ? { announcement: true, pin: true } : {}),
+      };
+    }
     run(view['send-chat'], async () => {
-      await post('/class-chat', chatRequest);
+      const result = await post('/class-chat', chatRequest);
+      if (result?.type === 'classroom') render(result);
       if (view['chat-text'].value.trim() === text) view['chat-text'].value = '';
+      if (announcement && view['chat-as-announcement']) {
+        view['chat-as-announcement'].checked = false;
+        syncComposerMode();
+      }
       chatRequest = undefined;
     });
   };
@@ -445,6 +604,18 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
       gallery.removeAttribute('tabindex');
       view['lesson-activity'].hidden = true;
       view['class-tools'].hidden = true;
+      if (view['pinned-announcement']) view['pinned-announcement'].hidden = true;
+      if (view['chat-announcement-bar']) {
+        view['chat-announcement-bar'].hidden = true;
+        view['chat-as-announcement'].checked = false;
+        view['chat-as-announcement'].onchange = null;
+      }
+      view['chat-form'].classList.remove('is-announcement-mode');
+      view['chat-text'].onkeydown = null;
+      if (view['unpin-announcement']) view['unpin-announcement'].onclick = null;
+      for (const closeId of ['close-chat', 'close-poll-panel', 'close-cloud-panel']) {
+        if (view[closeId]) view[closeId].onclick = null;
+      }
       if (light) {
         brandHeader.classList.remove('room-brand');
         main.prepend(brandHeader);

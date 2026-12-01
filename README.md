@@ -61,4 +61,14 @@ npm start
 - [系統架構與驗收](docs/架構與驗收.md)
 - [固定網址、GPT Sites 與 Tailscale 部署](docs/公開部署.md)
 
+## 專案目錄與交接文件
+
+本專案沿用既有軟體開發目錄結構（不另建空的 `materials/`、`assets/`、`outputs/`）：
+
+- `public/`：共用前端介面（`index.html`、`style.css`、`app.js`、`classroom.js`、`breakout.js` 等）；執行 `npm --prefix cloud run sync-public` 會同步至 `cloud/public/`。
+- `cloud/`：Cloudflare 雲端版 Worker、SQLite Durable Objects（`src/`）、自動化測試（`test/`）與部署設定（`wrangler.jsonc`、`scripts/`）。
+- `docs/`：部署指南、系統架構與驗收文件（對應參考資料用途）。
+- `server.mjs`、`chat-archive.mjs`、`sfu/`、`scripts/`、`sites/`：本機自架版伺服器、Go SFU 與固定入口閘道相關程式。
+- `AGENTS.md`、`TODO.md`、`PROGRESS.md`：專案工作指引、待辦清單與交接進度紀錄。
+
 此版本使用通用抬頭和本機生成的入班網址。新主機須設定自己的密碼、上游、Sites 身分與資料位置。程式預設採明亮介面，若要檢查舊原型可用 `/?demo=1`。實際跨網路容量須在新環境驗收。

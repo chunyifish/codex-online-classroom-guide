@@ -186,8 +186,16 @@ export class ClassroomHub {
 
   classroomSnapshot(member) {
     const { room, identity } = member;
-    const { title, poll, wordCloud, version } = room.lesson;
-    const snapshot = { type: 'classroom', title, teacher: identity.teacher, version, survey: null, wordCloud: null };
+    const { title, poll, wordCloud, pinnedAnnouncement, version } = room.lesson;
+    const snapshot = {
+      type: 'classroom',
+      title,
+      teacher: identity.teacher,
+      version,
+      survey: null,
+      wordCloud: null,
+      pinnedAnnouncement: pinnedAnnouncement ?? null,
+    };
     if (wordCloud) {
       const { id, question, open, words, submissions } = wordCloud;
       snapshot.wordCloud = { id, question, open, words: [...words.values()], submitted: submissions.has(identity) };
@@ -463,17 +471,44 @@ export class ClassroomHub {
       return jsonResponse(409, { error: '請回主教室使用這項功能。' });
     }
     if (path === '/class-chat') {
+      if (data.action === 'unpin') {
+        if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以管理置頂公告。' });
+        lesson.pinnedAnnouncement = null;
+        lesson.version++;
+        this.updateClassroom(room);
+        return jsonResponse(200, this.classroomSnapshot(member));
+      }
+      if (data.action === 'pin') {
+        if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以管理置頂公告。' });
+        const target = lesson.messages.find(message => message.id === data.messageId);
+        if (!target) return jsonResponse(404, { error: '找不到要置頂的訊息。' });
+        lesson.pinnedAnnouncement = { id: target.id, name: target.name, text: target.text, at: target.at };
+        lesson.version++;
+        this.updateClassroom(room);
+        return jsonResponse(200, this.classroomSnapshot(member));
+      }
+      const announcement = data.announcement === true;
+      if ((announcement || data.pin === true) && !identity.teacher) {
+        return jsonResponse(403, { error: '只有開課教師可以發送或置頂公告。' });
+      }
       const text = typeof data.text === 'string' ? data.text.trim() : '';
       if (!text || text.length > 500) return jsonResponse(400, { error: '請輸入 1 到 500 字的留言。' });
       const previous = lesson.messages.find(message => message.id === data.id);
-      if (previous) return jsonResponse(200, {});
+      if (previous) return jsonResponse(200, announcement ? this.classroomSnapshot(member) : {});
       if (typeof data.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(data.id)) {
         return jsonResponse(400, { error: '無效的留言。' });
       }
       const now = Date.now();
       if (now - (identity.lastChat ?? 0) < 400) return jsonResponse(429, { error: '請稍候再送出留言。' });
       identity.lastChat = now;
-      const message = { id: data.id, name: identity.name, teacher: identity.teacher, text, at: new Date(now).toISOString() };
+      const message = {
+        id: data.id,
+        name: identity.name,
+        teacher: identity.teacher,
+        text,
+        at: new Date(now).toISOString(),
+        ...(announcement ? { announcement: true } : {}),
+      };
       appendChat(this.sql, room.id, message);
       lesson.messages.push(message);
       if (lesson.messages.length > CHAT_LIMIT) lesson.messages.shift();
@@ -482,7 +517,12 @@ export class ClassroomHub {
         if (queued.length >= CHAT_LIMIT) recipient.events.splice(recipient.events.indexOf(queued[0]), 1);
         this.send(recipient, { type: 'class-chat', message });
       }
-      return jsonResponse(200, {});
+      if (announcement && data.pin !== false) {
+        lesson.pinnedAnnouncement = { id: message.id, name: message.name, text: message.text, at: message.at };
+        lesson.version++;
+        this.updateClassroom(room);
+      }
+      return jsonResponse(200, announcement ? this.classroomSnapshot(member) : {});
     }
     if (path === '/class-vote') {
       if (identity.teacher) return jsonResponse(403, { error: '只有學生可以投票。' });
@@ -799,7 +839,7 @@ export class ClassroomHub {
           if (fixedTeacher) this.fixedClassOpening = false;
         }
         room.lesson = {
-          title, identities: new Map(), version: 0, poll: null, messages: [], ended: false, closing: false,
+          title, identities: new Map(), version: 0, poll: null, pinnedAnnouncement: null, messages: [], ended: false, closing: false,
         };
         room.lesson.mainMedia = this.createClassroomMedia(room.id);
         room.lesson.timeout = setTimeout(() => void this.endClass(room), CLASS_TTL);

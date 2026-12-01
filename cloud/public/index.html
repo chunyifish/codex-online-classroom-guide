@@ -37,44 +37,65 @@
     <p id="teacher-entry-loading" role="status">正在載入開課頁面…</p>
     <div class="entry-layout">
     <form id="entry">
-      <h2 id="entry-title">建立會議</h2>
-      <div id="lesson-title-field" hidden>
-        <label for="lesson-title">課名</label>
-        <input id="lesson-title" maxlength="80" disabled>
+      <div class="entry-media-col">
+        <div class="entry-preview-card">
+          <figure class="tile preview">
+            <video id="preview" autoplay playsinline muted hidden aria-label="本機相機預覽"></video>
+            <figcaption id="preview-placeholder">
+              <span class="preview-off-icon" aria-hidden="true"></span>
+              <span>相機已關閉</span>
+            </figcaption>
+          </figure>
+          <div class="preview-controls" role="group" aria-label="入場裝置">
+            <button id="preview-mic" type="button" aria-pressed="false">開啟麥克風</button>
+            <button id="preview-camera" type="button" aria-pressed="false">開啟相機</button>
+          </div>
+          <div id="mic-check" class="mic-check" hidden>
+            <label for="mic-level">麥克風音量</label>
+            <meter id="mic-level" min="0" max="1" value="0"></meter>
+          </div>
+        </div>
       </div>
-      <p id="join-lesson-title" hidden></p>
-      <div id="fixed-teacher-field" hidden>
-        <label for="fixed-teacher-code">教師開課密碼</label>
-        <input id="fixed-teacher-code" type="password" autocomplete="off" disabled>
+      <div class="entry-form-col">
+        <div class="entry-card-head">
+          <span id="entry-role-badge" class="entry-badge" hidden>教師開課</span>
+          <h2 id="entry-title">建立會議</h2>
+        </div>
+        <div id="lesson-title-field" class="entry-field" hidden>
+          <label for="lesson-title">課名</label>
+          <input id="lesson-title" maxlength="80" placeholder="例如：教育心理學（三）" disabled>
+        </div>
+        <p id="join-lesson-title" hidden></p>
+        <div id="fixed-teacher-field" class="entry-field" hidden>
+          <label for="fixed-teacher-code">教師開課密碼</label>
+          <div class="password-field">
+            <input id="fixed-teacher-code" type="password" autocomplete="off" placeholder="請輸入開課密碼" disabled>
+            <button id="toggle-teacher-code" class="password-toggle" type="button" aria-label="顯示密碼" aria-pressed="false">顯示</button>
+          </div>
+        </div>
+        <div class="entry-field">
+          <label for="name">顯示名稱</label>
+          <input id="name" name="name" maxlength="32" required autocomplete="nickname" placeholder="課堂中顯示的姓名">
+        </div>
+        <div id="room-type-field" class="entry-field" hidden>
+          <label for="room-type">會議類型</label>
+          <select id="room-type">
+            <option value="direct">雙人會議</option>
+            <option value="group">多人會議（測試版）</option>
+          </select>
+        </div>
+        <button id="enter" class="primary entry-submit" type="submit">建立雙人房間</button>
       </div>
-      <label for="name">顯示名稱</label>
-      <input id="name" name="name" maxlength="32" required autocomplete="nickname">
-      <div id="room-type-field" hidden>
-        <label for="room-type">會議類型</label>
-        <select id="room-type">
-          <option value="direct">雙人會議</option>
-          <option value="group">多人會議（測試版）</option>
-        </select>
-      </div>
-      <figure class="tile preview">
-        <video id="preview" autoplay playsinline muted hidden aria-label="本機相機預覽"></video>
-        <figcaption id="preview-placeholder">相機已關閉</figcaption>
-      </figure>
-      <div class="preview-controls" role="group" aria-label="入場裝置">
-        <button id="preview-mic" type="button" aria-pressed="false">開啟麥克風</button>
-        <button id="preview-camera" type="button" aria-pressed="false">開啟相機</button>
-      </div>
-      <div id="mic-check" class="mic-check" hidden>
-        <label for="mic-level">麥克風音量</label>
-        <meter id="mic-level" min="0" max="1" value="0"></meter>
-      </div>
-      <button id="enter" class="primary" type="submit">建立雙人房間</button>
     </form>
     <aside class="teacher-tools" aria-label="教師工具">
-      <h2>教師工具</h2>
-      <button id="prepare-poll" type="button" hidden>準備單題投票</button>
-      <button id="last-chat-export" type="button" hidden>下載上次開課留言</button>
-      <p>課堂錄影存放在下載錄影的電腦。</p>
+      <div class="teacher-tools-head">
+        <h2>課前工具</h2>
+      </div>
+      <div class="teacher-tools-actions">
+        <button id="prepare-poll" type="button" hidden>準備單題投票</button>
+        <button id="last-chat-export" type="button" hidden>下載上次開課留言</button>
+      </div>
+      <p class="teacher-tools-note">課堂錄影會直接儲存在本機下載資料夾。</p>
     </aside>
     </div>
     <p id="status" role="status" aria-live="polite"></p>
@@ -194,26 +215,58 @@
       </section>
       </div>
       <aside id="breakout-chat" class="activity-panel" aria-label="小組聊天室" hidden>
-        <h2>小組聊天室</h2>
-        <ul id="breakout-messages" class="chat-messages" role="log" aria-label="小組留言"></ul>
-        <form id="breakout-chat-form">
-          <label for="breakout-chat-text">小組留言</label>
-          <textarea id="breakout-chat-text" maxlength="500" rows="2" required></textarea>
-          <button id="send-breakout-chat" class="primary" type="submit">送出留言</button>
+        <div class="panel-header">
+          <h2>小組聊天室</h2>
+        </div>
+        <div class="chat-body">
+          <ul id="breakout-messages" class="chat-messages" role="log" aria-label="小組留言"></ul>
+          <p class="chat-empty">目前還沒有小組留言</p>
+        </div>
+        <form id="breakout-chat-form" class="chat-composer">
+          <label for="breakout-chat-text" class="sr-only">小組留言</label>
+          <div class="chat-input-row">
+            <textarea id="breakout-chat-text" maxlength="500" rows="2" placeholder="輸入小組留言…" required></textarea>
+            <button id="send-breakout-chat" class="primary" type="submit">送出</button>
+          </div>
         </form>
       </aside>
       <aside id="lesson-activity" class="activity-panel" aria-label="課堂互動" hidden>
         <section id="chat-panel" aria-label="聊天室" hidden>
-          <h2>聊天室</h2>
-          <ul id="chat-messages" class="chat-messages" aria-label="課堂留言" role="log"></ul>
-          <form id="chat-form">
-            <label for="chat-text">留言</label>
-            <textarea id="chat-text" maxlength="500" rows="2" required></textarea>
-            <button id="send-chat" class="primary" type="submit">送出留言</button>
+          <div class="panel-header">
+            <h2>聊天室</h2>
+            <button id="close-chat" class="panel-close" type="button" aria-label="關閉聊天室">✕</button>
+          </div>
+          <div id="pinned-announcement" class="pinned-announcement" role="region" aria-label="置頂教師公告" hidden>
+            <div class="pinned-announcement-head">
+              <span class="pinned-badge">置頂公告</span>
+              <span id="pinned-announcement-meta" class="pinned-meta"></span>
+              <button id="unpin-announcement" class="pinned-unpin" type="button" hidden>取消置頂</button>
+            </div>
+            <p id="pinned-announcement-text" class="pinned-text"></p>
+          </div>
+          <div class="chat-body">
+            <ul id="chat-messages" class="chat-messages" aria-label="課堂留言" role="log"></ul>
+            <p id="chat-empty" class="chat-empty">目前還沒有留言<br>歡迎在此提問或分享連結</p>
+          </div>
+          <form id="chat-form" class="chat-composer">
+            <div id="chat-announcement-bar" class="chat-announcement-bar" hidden>
+              <label class="announcement-toggle">
+                <input id="chat-as-announcement" type="checkbox">
+                <span>以教師公告發送並置頂</span>
+              </label>
+            </div>
+            <label for="chat-text" class="sr-only">留言</label>
+            <div class="chat-input-row">
+              <textarea id="chat-text" maxlength="500" rows="2" placeholder="輸入留言…（Enter 送出，Shift+Enter 換行）" required></textarea>
+              <button id="send-chat" class="primary" type="submit">送出</button>
+            </div>
           </form>
         </section>
         <section id="poll-panel" aria-label="單題投票" hidden>
-          <h2 id="poll-heading">單題投票</h2>
+          <div class="panel-header">
+            <h2 id="poll-heading">單題投票</h2>
+            <button id="close-poll-panel" class="panel-close" type="button" aria-label="關閉單題投票">✕</button>
+          </div>
           <p id="poll-state" role="status"></p>
           <p id="poll-question" class="activity-text" hidden></p>
           <form id="vote-form" hidden>
@@ -230,7 +283,10 @@
           </div>
         </section>
         <section id="cloud-panel" aria-label="文字雲" hidden>
-          <h2>文字雲</h2>
+          <div class="panel-header">
+            <h2>文字雲</h2>
+            <button id="close-cloud-panel" class="panel-close" type="button" aria-label="關閉文字雲">✕</button>
+          </div>
           <form id="cloud-publish" hidden>
             <label for="cloud-topic">文字雲題目</label>
             <textarea id="cloud-topic" maxlength="240" rows="2" required></textarea>
