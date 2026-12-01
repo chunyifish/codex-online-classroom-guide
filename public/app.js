@@ -1,0 +1,812 @@
+import { download } from './download.js';
+import { lessonRecording } from './lesson-recording.js';
+
+const view = Object.fromEntries(
+  [...document.querySelectorAll('[id]')].map(element => [element.id, element]),
+);
+const entryUrl = new URL(location.href);
+const fixedPath = entryUrl.pathname.match(/^\/(ntputec|tec)(?:\/(teacher)?\/?)?$/);
+const fixedEntry = Boolean(fixedPath);
+const fixedTeacher = fixedPath?.[2] === 'teacher';
+const apiPrefix = fixedEntry ? new URL('.', import.meta.url).pathname.slice(0, -1) : '';
+let roomFromUrl = entryUrl.searchParams.get('room');
+const testKey = new URLSearchParams(entryUrl.hash.slice(1)).get('key');
+const demo = entryUrl.searchParams.has('demo');
+const requestedTheme = entryUrl.searchParams.get('theme');
+const lightTheme = !demo && (requestedTheme ?? document.documentElement.dataset.classroomTheme) === 'light';
+const lightPreview = lightTheme && requestedTheme === 'light';
+if (lightTheme) {
+  document.documentElement.classList.add('classroom-light');
+  view['light-share-heading'].append(view['full-material']);
+  const tools = view['class-tools'];
+  const mediaControls = tools.previousElementSibling;
+  mediaControls.insertBefore(view['raise-hand'], view['record-lesson']);
+  tools.before(view.share);
+  tools.append(view['light-tools'], view.leave, view['end-lesson']);
+  const brandImage = view['classroom-brand'].querySelector('img');
+  if (brandImage) {
+    const showBrandFallback = () => {
+      brandImage.hidden = true;
+      view['classroom-brand'].classList.add('brand-fallback');
+    };
+    brandImage.addEventListener('error', showBrandFallback, { once: true });
+    if (brandImage.complete && !brandImage.naturalWidth) showBrandFallback();
+  }
+  const menu = view['light-tools-menu'];
+  for (const id of ['show-poll', 'show-raised-hands', 'show-breakouts',
+    'show-cloud', 'live-chat-export']) {
+    menu.append(view[id]);
+  }
+  view['show-breakout-chat'].textContent = '小組聊天';
+  view['show-breakout-chat'].setAttribute('aria-label', '小組聊天室');
+}
+const localStream = new MediaStream();
+const devices = { mic: null, camera: null, share: null };
+const deviceButtons = {
+  mic: [view.mic, view['preview-mic']],
+  camera: [view.camera, view['preview-camera']],
+  share: [view.share],
+};
+let micCheck;
+let deviceGeneration = 0;
+let session;
+let connection;
+let classroomEntry = false;
+let fixedTimer;
+let copyConfirmationTimer;
+
+const home = new URL(fixedTeacher ? '/ntputec/teacher' : fixedEntry ? '/ntputec' : '/', location.href);
+if (lightPreview) home.searchParams.set('theme', 'light');
+home.hash = entryUrl.hash;
+view['return-home'].href = home.href;
+view['room-type'].onchange = () => {
+  view.enter.textContent = view['room-type'].value === 'group' ? '建立多人房間' : '建立雙人房間';
+};
+
+const archivePrefix = apiPrefix === '/tec' ? 'classroom-chat:tec:' : 'classroom-chat:';
+const archiveButtons = {
+  'last-chat-export': () => localStorage.getItem(archivePrefix + 'last'),
+  'closed-chat-export': () => roomFromUrl,
+  'live-chat-export': () => roomFromUrl,
+};
+
+function configureChatExport(id) {
+  const button = view[id];
+  let room;
+  let resume;
+  try {
+    room = archiveButtons[id]();
+    resume = room && localStorage.getItem(archivePrefix + room);
+  } catch { /* An unavailable browser store cannot supply the teacher credential. */ }
+  button.hidden = !resume;
+  button.onclick = !resume ? null : async () => {
+    button.disabled = true;
+    try {
+      const { title, messages } = await post('/class-chat-export', { room, resume, key: testKey });
+      const format = new Intl.DateTimeFormat('zh-TW', {
+        dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Taipei', hourCycle: 'h23',
+      });
+      const lines = messages.map(({ at, name, teacher, text }) =>
+        format.format(new Date(at)) + ' [' + (teacher ? '老師' : '學生') + '] ' + name + '：' + text);
+      download(new Blob([title, '\r\n台灣時間\r\n\r\n', lines.join('\r\n\r\n')],
+        { type: 'text/plain;charset=utf-8' }), title, '課堂留言.txt');
+    } catch (error) {
+      report(error);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
+function savedClass() {
+  try {
+    return JSON.parse(sessionStorage.getItem('classroom:' + roomFromUrl));
+  } catch {
+    return null;
+  }
+}
+
+function saveClass(record) {
+  try {
+    if (record) sessionStorage.setItem('classroom:' + roomFromUrl, JSON.stringify(record));
+    else sessionStorage.removeItem('classroom:' + roomFromUrl);
+  } catch {
+    // The classroom still opens when browser storage is unavailable.
+  }
+}
+
+function showClassEntry(title) {
+  classroomEntry = true;
+  useClassroomTitle();
+  view.entry.closest('.entry-layout').classList.toggle('teacher-home', !title);
+  view['entry-title'].textContent = title ? '進入課堂' : '建立課堂';
+  view.enter.textContent = title ? '進入課堂' : '開始上課';
+  view['join-lesson-title'].hidden = !title;
+  view['join-lesson-title'].textContent = title ?? '';
+  view['lesson-title-field'].hidden = Boolean(title);
+  view['lesson-title'].disabled = Boolean(title);
+  view['lesson-title'].required = !title;
+}
+
+function useClassroomTitle() {
+  document.title = `${view['classroom-brand-unit'].textContent}｜${view['classroom-brand-title'].textContent}`;
+  view['app-title'].hidden = true;
+  view['classroom-brand'].hidden = false;
+}
+
+function configureTeacherTools(pollSupported = true) {
+  configureChatExport('last-chat-export');
+  if (!pollSupported) return;
+  view['prepare-poll'].hidden = false;
+  view['prepare-poll'].onclick = async () => {
+    try {
+      const { openDraftEditor } = await import('./classroom.js');
+      openDraftEditor(view, status);
+    } catch (error) {
+      report(error);
+    }
+  };
+}
+
+function showClassEnded(title) {
+  useClassroomTitle();
+  if (session) leave();
+  else stopDevices();
+  saveClass(null);
+  if (fixedEntry && !fixedTeacher) {
+    void checkFixedEntry();
+    return;
+  }
+  view.entry.hidden = true;
+  view['closed-class'].hidden = false;
+  view['closed-title'].textContent = title;
+  configureChatExport('closed-chat-export');
+  status('');
+}
+
+function showFixedWaiting(problem = false) {
+  view.entry.hidden = true;
+  view['fixed-wait'].hidden = false;
+  view['fixed-wait-title'].textContent = problem ? '目前無法確認上課狀態' : '老師還沒開始上課';
+  view['fixed-wait-detail'].textContent = problem
+    ? '請稍候，系統會重新確認。'
+    : '老師開課後，這個頁面會顯示入班表單。你可以留在這裡等候。';
+  clearTimeout(fixedTimer);
+  fixedTimer = setTimeout(checkFixedEntry, 8000);
+}
+
+async function checkFixedEntry() {
+  if (session || view['fixed-refresh'].disabled) return;
+  clearTimeout(fixedTimer);
+  view['fixed-refresh'].disabled = true;
+  useClassroomTitle();
+  if (fixedTeacher) {
+    showClassEntry();
+    configureTeacherTools();
+    view['fixed-teacher-field'].hidden = false;
+    view['fixed-teacher-code'].disabled = false;
+    view['fixed-teacher-code'].required = true;
+  }
+  try {
+    const response = await fetch(apiPrefix + '/fixed-class');
+    if (!response.ok) throw new Error('無法查詢上課狀態。');
+    const info = await response.json();
+    roomFromUrl = info.room ?? null;
+    const saved = roomFromUrl && savedClass();
+    if (fixedTeacher) {
+      view['fixed-teacher-code'].required = !saved?.teacher;
+      if (info.room && !saved?.teacher) {
+        view['lesson-title'].value = info.title;
+        view['entry-title'].textContent = '返回目前的課堂';
+        view.enter.textContent = '返回課堂';
+      }
+      if (!saved?.teacher) roomFromUrl = null;
+    } else if (!info.room) {
+      showFixedWaiting();
+      return;
+    } else {
+      showClassEntry(info.title);
+    }
+    view['fixed-wait'].hidden = true;
+    view['closed-class'].hidden = true;
+    view.entry.hidden = false;
+    status('');
+    if (roomFromUrl && saved?.resume && saved.name && Boolean(saved.teacher) === fixedTeacher) {
+      view.name.value = saved.name;
+      await enterRoom();
+    }
+  } catch (error) {
+    if (fixedTeacher) report(error);
+    else showFixedWaiting(true);
+  } finally {
+    view['fixed-refresh'].disabled = false;
+  }
+}
+
+view['fixed-refresh'].onclick = () => void checkFixedEntry();
+
+async function configureEntry() {
+  view.enter.disabled = true;
+  try {
+    if (fixedEntry) return await checkFixedEntry();
+    if (roomFromUrl) {
+      view['entry-title'].textContent = '加入會議';
+      view.enter.textContent = '加入會議';
+      const info = await post('/class-info', { room: roomFromUrl, key: testKey });
+      if (info.ended) return showClassEnded(info.title);
+      if (info.title) {
+        showClassEntry(info.title);
+        const saved = savedClass();
+        if (saved?.resume && saved.name) {
+          view.name.value = saved.name;
+          await enterRoom();
+        }
+      }
+    } else {
+      const response = await fetch('/capabilities');
+      const { group, classroom, classroomPoll } = await response.json();
+      if (classroom && !demo) {
+        showClassEntry();
+        configureTeacherTools(classroomPoll);
+      } else view['room-type-field'].hidden = !group;
+    }
+  } catch {
+    // Earlier testing servers serve only the conversation entry.
+  } finally {
+    view.enter.disabled = false;
+    if (fixedTeacher) document.documentElement.classList.remove('fixed-teacher-loading');
+  }
+}
+
+function status(message) {
+  view.status.textContent = message;
+}
+
+function connectionDetail(message) {
+  if (view['connection-detail'].textContent !== message) {
+    view['connection-detail'].textContent = message;
+  }
+}
+
+async function post(path, payload, signal) {
+  const response = await fetch(apiPrefix + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    keepalive: path === '/leave',
+    signal,
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || '伺服器連線失敗。');
+  return data;
+}
+
+function closeConnection() {
+  const current = connection;
+  connection = null;
+  clearTimeout(current?.diagnosticTimer);
+  clearInterval(current?.statsTimer);
+  current?.pc.close();
+  view.remote.srcObject = null;
+  view['peer-name'].textContent = '等待另一位參與者';
+  connectionDetail('房間已加入，等待另一位參與者。');
+}
+
+function leave(message = '已離開會議。') {
+  const current = session;
+  if (!current) return;
+  session = null;
+  clearTimeout(copyConfirmationTimer);
+  if (view['copy-confirmation']) view['copy-confirmation'].textContent = '';
+  current.recording?.stop();
+  view['record-lesson'].hidden = true;
+  view['live-chat-export'].hidden = true;
+  current.events.abort();
+  current.breakouts?.close();
+  current.classroom?.close();
+  if (current.classroom) {
+    view['local-tile'].classList.remove('shared-content');
+    view['local-tiles'].prepend(view['local-tile']);
+    view['share-stage'].hidden = true;
+  }
+  current.group?.close();
+  post('/leave', { token: current.token }).catch(() => {});
+  closeConnection();
+  stopDevices();
+  view.meeting.hidden = true;
+  view.entry.hidden = false;
+  status(message === '已離開會議。' && current.classroom ? '已離開課堂。' : message);
+}
+
+function stopDevices() {
+  deviceGeneration++;
+  for (const key of Object.keys(devices)) {
+    devices[key]?.stop();
+    devices[key] = null;
+  }
+  updateControls();
+}
+
+function report(error) {
+  status(error instanceof Error ? error.message : '操作失敗，請重試。');
+}
+
+function relay(current, signal) {
+  return post('/signal', { token: current.token, pair: current.id, signal });
+}
+
+function failConnection(current, error) {
+  if (connection !== current) return;
+  console.error(error);
+  closeConnection();
+  connectionDetail('房間可用，影音未連線。');
+  status('無法建立通話。請離開後重新加入。');
+}
+
+async function updateMediaRoute(current) {
+  const { pc } = current;
+  let stats;
+  try {
+    stats = await pc.getStats();
+  } catch {
+    // Some browsers do not expose candidate statistics for every connection.
+  }
+  if (connection !== current || pc.connectionState !== 'connected') return;
+  const pairIds = new Set();
+  stats?.forEach(report => {
+    if (report.type === 'transport' && report.selectedCandidatePairId) {
+      pairIds.add(report.selectedCandidatePairId);
+    }
+  });
+  const routes = [...pairIds].map(id => {
+    const pair = stats.get(id);
+    const local = stats.get(pair?.localCandidateId)?.candidateType;
+    const remote = stats.get(pair?.remoteCandidateId)?.candidateType;
+    if (local === 'relay' || remote === 'relay') return 'relay';
+    if (local && remote) return 'direct';
+    return 'unknown';
+  });
+  const label = routes.includes('relay') ? '經 TURN 中繼'
+    : routes.length && routes.every(route => route === 'direct') ? '裝置直連'
+    : '此瀏覽器未回報路徑';
+  connectionDetail('影音路徑：' + label);
+}
+
+async function connect(event) {
+  closeConnection();
+  const pc = new RTCPeerConnection(session.rtc);
+  const current = { id: event.pair, token: session.token, pc, pendingIce: [] };
+  connection = current;
+  const remoteStream = new MediaStream();
+  view.remote.srcObject = remoteStream;
+  view['peer-name'].textContent = event.name;
+  status('正在建立通話。');
+  connectionDetail('雙方已入房，正在建立影音連線。');
+  current.diagnosticTimer = setTimeout(() => {
+    if (connection === current && pc.connectionState !== 'connected') {
+      connectionDetail('雙方已入房，影音仍未接通。');
+    }
+  }, 15000);
+  pc.ontrack = ({ track }) => {
+    remoteStream.addTrack(track);
+    view.remote.play().catch(() => {});
+  };
+  pc.onicecandidate = ({ candidate }) => {
+    if (candidate && connection === current) {
+      relay(current, { type: 'candidate', candidate: candidate.toJSON() })
+        .catch(error => failConnection(current, error));
+    }
+  };
+  pc.onconnectionstatechange = () => {
+    if (connection !== current) return;
+    clearInterval(current.statsTimer);
+    if (pc.connectionState === 'connected') {
+      clearTimeout(current.diagnosticTimer);
+      status('通話已連線。');
+      void updateMediaRoute(current);
+      current.statsTimer = setInterval(() => void updateMediaRoute(current), 5000);
+    }
+    if (pc.connectionState === 'disconnected') {
+      connectionDetail('房間仍在線，影音暫時中斷。');
+      status('通話暫時中斷，正在等待連線恢復。');
+    }
+    if (pc.connectionState === 'failed') {
+      clearTimeout(current.diagnosticTimer);
+      connectionDetail('房間仍在線，影音連線失敗。');
+      status('通話中斷。請離開後重新加入。');
+    }
+  };
+  // Reserve one audio and one video slot so either side can enable a device after joining.
+  if (event.initiator) {
+    pc.addTransceiver('audio', { direction: 'sendrecv' });
+    pc.addTransceiver('video', { direction: 'sendrecv' });
+    await syncTracks();
+    await pc.setLocalDescription(await pc.createOffer());
+    await relay(current, pc.localDescription.toJSON());
+  }
+}
+
+async function handleSignal(event) {
+  const current = connection;
+  if (!current || current.id !== event.pair) return;
+  const { pc, pendingIce } = current;
+  const signal = event.signal;
+  if (signal.type === 'candidate') {
+    if (pc.remoteDescription) await pc.addIceCandidate(signal.candidate);
+    else pendingIce.push(signal.candidate);
+    return;
+  }
+  await pc.setRemoteDescription(signal);
+  for (const candidate of pendingIce.splice(0)) await pc.addIceCandidate(candidate);
+  if (signal.type === 'offer') {
+    for (const transceiver of pc.getTransceivers()) transceiver.direction = 'sendrecv';
+    await syncTracks();
+    await pc.setLocalDescription(await pc.createAnswer());
+    await relay(current, pc.localDescription.toJSON());
+  }
+}
+
+async function receiveEvents(current) {
+  while (session === current) {
+    const { events } = await post('/events', { token: current.token }, current.events.signal);
+    for (const update of events) {
+      if (session !== current) return;
+      try {
+        if (update.type === 'peer-ready') await connect(update);
+        if (update.type === 'signal') await handleSignal(update);
+        if (update.type === 'peer-left') {
+          closeConnection();
+          status('對方已離開，等待另一位參與者。');
+        }
+        if (update.type === 'roster' && update.mediaEpoch === current.mediaEpoch) current.group?.update(update);
+        if (update.type === 'reaction' && update.mediaEpoch === current.mediaEpoch) current.group?.showReaction(update);
+        if (update.type === 'breakout') current.breakouts?.render(update);
+        if (update.type === 'breakout-chat' && update.mediaEpoch === current.mediaEpoch) {
+          current.breakouts?.message(update.message);
+        }
+        if (update.type === 'classroom') current.classroom?.render(update);
+        if (update.type === 'class-chat') current.classroom?.messageReceived(update.message);
+        if (update.type === 'classroom-ended' && current.classroom) {
+          showClassEnded(update.title);
+          return;
+        }
+        if (update.type === 'moderator-muted' && update.mediaEpoch === current.mediaEpoch && devices.mic) {
+          devices.mic.stop();
+          devices.mic = null;
+          updateControls();
+          await syncTracks();
+          status('主持人已將你的麥克風靜音。');
+        }
+      } catch (error) {
+        if (session === current) {
+          if (current.group) report(error);
+          else failConnection(connection, error);
+        }
+      }
+    }
+  }
+}
+
+async function enterRoom() {
+  view.enter.disabled = true;
+  try {
+    const { room, token, rtc, mode, id, capacity, classroom: lesson, resume, name } = await post('/enter', {
+      room: roomFromUrl, name: view.name.value, key: testKey,
+      mode: classroomEntry ? 'classroom' : view['room-type'].value,
+      title: view['lesson-title'].value,
+      resume: savedClass()?.resume,
+      fixedTeacher,
+      teacherCode: fixedTeacher ? view['fixed-teacher-code'].value : undefined,
+    });
+    const url = new URL(fixedEntry ? '/ntputec' : '/', location.href);
+    if (lightPreview) url.searchParams.set('theme', 'light');
+    if (!fixedEntry) {
+      url.searchParams.set('room', room);
+      if (testKey) url.hash = new URLSearchParams({ key: testKey }).toString();
+    }
+    view.link.value = url.href;
+    view.link.hidden = true;
+    view['invite-label'].hidden = true;
+    const events = new AbortController();
+    const current = { events, token, rtc };
+    session = current;
+    const grouped = mode === 'group';
+    view['direct-remote'].hidden = grouped;
+    view['group-panel'].hidden = !grouped;
+    if (lesson) {
+      roomFromUrl = room;
+      if (!fixedEntry) {
+        try { history.replaceState(null, '', url); } catch { /* The live room is still available. */ }
+      }
+      saveClass({ resume, name, teacher: lesson.teacher });
+      view['fixed-teacher-code'].value = '';
+      if (lesson.archive) {
+        try {
+          localStorage.setItem(archivePrefix + room, resume);
+          localStorage.setItem(archivePrefix + 'last', room);
+        } catch { /* The live classroom can continue without browser storage. */ }
+        configureChatExport('live-chat-export');
+      }
+      if (lesson.teacher) {
+        current.recording = lessonRecording({
+          title: lesson.title, status, button: view['record-lesson'], indicator: view['recording-indicator'],
+          compact: lightTheme,
+        });
+        view['record-lesson'].hidden = false;
+      }
+      showClassEntry(lesson.title);
+      const { classroom } = await import('./classroom.js');
+      if (session !== current) return;
+      current.classroom = classroom({
+        view, initial: lesson, report, status,
+        post: (path, data) => post(path, { ...data, token }),
+        onEnd: title => { if (session === current) showClassEnded(title); },
+      });
+      view['local-avatar'].textContent = Array.from(name)[0];
+      view['group-videos'].prepend(view['local-tile']);
+    }
+    if (grouped) {
+      view['group-settings'].open = !lesson;
+      const { groupMeeting } = await import('./group.js');
+      if (session !== current) return;
+      const setMediaRoom = (mediaId, mediaEpoch, group) => {
+        if (current.group && current.mediaEpoch === mediaEpoch) return;
+        const switching = Boolean(current.group);
+        if (switching) {
+          connectionDetail('正在切換教室影音。');
+          current.group.close();
+          current.recording?.stop();
+          deviceGeneration++;
+          for (const key of ['share', 'mic']) {
+            devices[key]?.stop();
+            devices[key] = null;
+          }
+        }
+        current.mediaEpoch = mediaEpoch;
+        view['record-lesson'].hidden = !current.recording || Boolean(group);
+        current.group = groupMeeting({
+          id: mediaId, capacity, rtc, view, detail: connectionDetail, lesson: Boolean(lesson), onMaterialChange: updateMaterial,
+          request: (path, data) => post(path, { ...data, token, mediaEpoch }, events.signal),
+        });
+        if (switching) {
+          updateControls();
+          syncTracks().catch(error => { if (session === current && current.mediaEpoch === mediaEpoch) report(error); });
+        }
+      };
+      if (lesson?.breakout) {
+        const { breakoutDiscussion } = await import('./breakout.js');
+        if (session !== current) return;
+        current.breakouts = breakoutDiscussion({
+          view, teacher: lesson.teacher, initial: lesson.breakout, setMediaRoom,
+          isRecording: () => current.recording?.active(), report,
+          request: data => post('/class-breakout', { ...data, token }, events.signal),
+          showBreakout: active => current.classroom.setBreakout(active),
+        });
+      } else {
+        setMediaRoom(id);
+      }
+    }
+    receiveEvents(current).catch(async () => {
+      if (session !== current) return;
+      if (lesson) {
+        const info = await post('/class-info', { room, key: testKey }).catch(() => ({}));
+        if (session !== current) return;
+        if (info.ended) return showClassEnded(info.title);
+      }
+      leave('房間連線中斷。請重新加入。');
+    });
+    view.entry.hidden = true;
+    view.meeting.hidden = false;
+    updateControls();
+    if (grouped) {
+      connectionDetail(lesson ? '已進入課堂。' : '已加入多人房間，等待其他參與者開啟影音。');
+      status('');
+      syncTracks().catch(report);
+    } else {
+      connectionDetail('房間已加入，等待另一位參與者。');
+      status('等待另一位參與者。');
+    }
+  } catch (error) {
+    if (session) leave();
+    if (fixedEntry && !fixedTeacher && roomFromUrl) {
+      const info = await fetch(apiPrefix + '/fixed-class').then(response => response.ok && response.json()).catch(() => null);
+      if (info && info.room !== roomFromUrl) {
+        roomFromUrl = null;
+        showFixedWaiting();
+        return;
+      }
+    }
+    if (roomFromUrl && classroomEntry) {
+      const info = await post('/class-info', { room: roomFromUrl, key: testKey }).catch(() => ({}));
+      if (info.ended) return showClassEnded(info.title);
+    }
+    report(error);
+  } finally {
+    view.enter.disabled = false;
+  }
+}
+
+view.entry.addEventListener('submit', event => {
+  event.preventDefault();
+  void enterRoom();
+});
+
+function updateControls() {
+  const video = devices.share || devices.camera;
+  session?.recording?.updateInputs(video, devices.mic);
+  for (const track of localStream.getTracks()) {
+    if (track !== video) localStream.removeTrack(track);
+  }
+  if (video && !localStream.getTracks().includes(video)) localStream.addTrack(video);
+  view.local.srcObject = localStream;
+  view.local.hidden = Boolean(session?.classroom && !video);
+  view['local-avatar'].hidden = !view.local.hidden;
+  const shareCamera = view['local-share-camera'];
+  const cameraPreview = (session?.classroom && devices.share && devices.camera) || null;
+  if ((shareCamera.srcObject?.getVideoTracks()[0] ?? null) !== cameraPreview) {
+    shareCamera.srcObject = cameraPreview ? new MediaStream([cameraPreview]) : null;
+  }
+  shareCamera.hidden = !cameraPreview;
+  updateMaterial();
+  session?.group?.refreshGallery();
+  view.preview.srcObject = session ? null : localStream;
+  view.preview.hidden = Boolean(session || !devices.camera);
+  view['preview-placeholder'].hidden = !view.preview.hidden;
+  updateMicCheck();
+  const labels = {
+    mic: ['開啟麥克風', '關閉麥克風'],
+    camera: ['開啟相機', '關閉相機'],
+    share: ['分享畫面', '停止分享'],
+  };
+  for (const [key, [off, on]] of Object.entries(labels)) {
+    for (const button of deviceButtons[key]) {
+      const label = devices[key] ? on : off;
+      const compact = lightTheme && session?.classroom &&
+        (button === view.mic ? '麥克風' : button === view.camera ? '相機' : null);
+      button.textContent = compact || label;
+      if (compact) button.setAttribute('aria-label', label);
+      else button.removeAttribute('aria-label');
+      button.setAttribute('aria-pressed', String(Boolean(devices[key])));
+    }
+  }
+}
+
+function updateMaterial() {
+  const grid = view['group-videos'];
+  const stage = view['share-stage'];
+  const previous = stage.firstElementChild;
+  const next = session?.classroom
+    ? (devices.share ? view['local-tile'] : stage.querySelector('.presenting') ?? grid.querySelector('.presenting'))
+    : null;
+  if (previous && previous !== next) {
+    previous.classList.remove('shared-content');
+    if (document.fullscreenElement === previous) document.exitFullscreen().catch(report);
+    if (previous === view['local-tile']) grid.prepend(previous);
+    else grid.append(previous);
+  }
+  if (next && next !== previous) {
+    next.hidden = false;
+    next.classList.add('shared-content');
+    stage.append(next);
+  }
+  stage.hidden = !next;
+  session?.classroom?.material(Boolean(next));
+}
+
+function updateMicCheck() {
+  const track = session ? null : devices.mic;
+  if (micCheck && micCheck.track !== track) {
+    clearInterval(micCheck.timer);
+    micCheck.context.close().catch(() => {});
+    micCheck = null;
+  }
+  view['mic-check'].hidden = !track || !window.AudioContext;
+  if (view['mic-check'].hidden || micCheck) return;
+  const context = new AudioContext();
+  const analyser = context.createAnalyser();
+  const source = context.createMediaStreamSource(new MediaStream([track]));
+  source.connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  const timer = setInterval(() => {
+    analyser.getFloatTimeDomainData(samples);
+    const meanSquare = samples.reduce((total, sample) => total + sample ** 2, 0) / samples.length;
+    view['mic-level'].value = Math.min(1, Math.sqrt(meanSquare) * 4);
+  }, 125);
+  micCheck = { track, timer, context };
+  view['mic-level'].value = 0;
+  context.resume().catch(() => {});
+}
+
+async function syncTracks() {
+  const tracks = { audio: devices.mic, video: devices.share || devices.camera };
+  if (session?.group) return session.group.devices(tracks.audio, tracks.video, Boolean(devices.share));
+  if (!connection) return;
+  await Promise.all(connection.pc.getTransceivers().map(({ sender, receiver }) =>
+    sender.replaceTrack(tracks[receiver.track.kind]),
+  ));
+}
+
+async function toggleDevice(key) {
+  const current = session;
+  const generation = deviceGeneration;
+  if (key === 'share' && !current) return;
+  const buttons = deviceButtons[key];
+  for (const button of buttons) button.disabled = true;
+  try {
+    if (devices[key]) {
+      devices[key].stop();
+      devices[key] = null;
+    } else {
+      if (!navigator.mediaDevices) throw new Error('請使用 localhost 或受信任的 HTTPS 開啟會議。');
+      if (key === 'share' && !navigator.mediaDevices.getDisplayMedia) {
+        throw new Error('此瀏覽器未提供畫面分享，請改用桌面瀏覽器。');
+      }
+      const stream = key === 'share'
+        ? await navigator.mediaDevices.getDisplayMedia({ video: true })
+        : await navigator.mediaDevices.getUserMedia({ audio: key === 'mic', video: key === 'camera' });
+      const [track] = stream.getTracks();
+      if (session !== current || deviceGeneration !== generation) {
+        track.stop();
+        return;
+      }
+      devices[key] = track;
+      track.onended = () => {
+        if (devices[key] !== track) return;
+        devices[key] = null;
+        updateControls();
+        syncTracks().catch(report);
+      };
+    }
+    updateControls();
+    await syncTracks();
+    if (!current) status('');
+  } catch (error) {
+    if (session === current && deviceGeneration === generation) {
+      status(error.name === 'NotAllowedError' ? '未取得裝置權限，或已取消分享。' : error.message);
+    }
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
+}
+
+for (const [key, buttons] of Object.entries(deviceButtons)) {
+  for (const button of buttons) button.addEventListener('click', () => toggleDevice(key));
+}
+view.leave.addEventListener('click', () => leave());
+view['record-lesson'].addEventListener('click', () => {
+  try {
+    session?.recording?.toggle(devices.share || devices.camera, devices.mic);
+  } catch (error) {
+    report(error);
+  }
+});
+window.addEventListener('beforeunload', event => {
+  if (!session?.recording?.active()) return;
+  event.preventDefault();
+  event.returnValue = true;
+});
+view.copy.addEventListener('click', async () => {
+  const current = session;
+  try {
+    await navigator.clipboard.writeText(view.link.value);
+    if (session !== current) return;
+    const confirmation = view['copy-confirmation'];
+    if (lightTheme && current?.classroom && confirmation) {
+      clearTimeout(copyConfirmationTimer);
+      confirmation.textContent = '已複製';
+      copyConfirmationTimer = setTimeout(() => { confirmation.textContent = ''; }, 2600);
+    } else status('已複製邀請連結。');
+  } catch {
+    if (session !== current) return;
+    view.link.hidden = false;
+    view['invite-label'].hidden = false;
+    view.link.focus();
+    view.link.select();
+    status('請複製已選取的邀請連結。');
+  }
+});
+window.addEventListener('pagehide', () => {
+  if (session) leave();
+  else stopDevices();
+});
+void configureEntry();

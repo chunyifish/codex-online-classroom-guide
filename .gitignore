@@ -1,0 +1,11 @@
+node_modules/
+.lan-test/
+.public-test/
+.dev-tools/
+.classroom-data/
+.stitch/
+.openai/
+.env
+.env.*
+*.pem
+*.key

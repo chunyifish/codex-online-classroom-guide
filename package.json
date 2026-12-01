@@ -1,0 +1,11 @@
+{
+  "name": "online-meeting",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node scripts/start-local.mjs",
+    "check:local": "node scripts/start-local.mjs --check",
+    "start:server": "node server.mjs"
+  }
+}
