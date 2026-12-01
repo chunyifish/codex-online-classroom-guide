@@ -5,14 +5,13 @@ export function realtimeEnabled(env) {
 }
 
 async function realtimeFetch(env, path, method, body) {
-  const appId = env.CF_REALTIME_APP_ID;
-  const secret = env.CF_REALTIME_APP_SECRET;
+  const appId = String(env.CF_REALTIME_APP_ID ?? '').trim();
+  const secret = String(env.CF_REALTIME_APP_SECRET ?? '').trim();
+  const headers = { Authorization: `Bearer ${secret}` };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(`${REALTIME_BASE}/apps/${encodeURIComponent(appId)}${path}`, {
     method,
-    headers: {
-      Authorization: `Bearer ${secret}`,
-      'Content-Type': 'application/json',
-    },
+    headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(10000),
   });
@@ -33,7 +32,7 @@ async function realtimeFetch(env, path, method, body) {
 }
 
 export async function createRealtimeSession(env) {
-  const data = await realtimeFetch(env, '/sessions/new', 'POST', {});
+  const data = await realtimeFetch(env, '/sessions/new', 'POST');
   if (!data?.sessionId) throw new Error('Cloudflare Realtime 未回傳 sessionId。');
   return data.sessionId;
 }
@@ -79,11 +78,11 @@ export async function generateIceServers(env) {
   if (env?.CF_TURN_KEY_ID && env?.CF_TURN_API_TOKEN) {
     try {
       const response = await fetch(
-        `${REALTIME_BASE}/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID)}/credentials/generate-ice-servers`,
+        `${REALTIME_BASE}/turn/keys/${encodeURIComponent(String(env.CF_TURN_KEY_ID).trim())}/credentials/generate-ice-servers`,
         {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${env.CF_TURN_API_TOKEN}`,
+            Authorization: `Bearer ${String(env.CF_TURN_API_TOKEN).trim()}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ ttl: 86400 }),

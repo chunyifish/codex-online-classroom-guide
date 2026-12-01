@@ -14,7 +14,7 @@ npm --prefix cloud ci
 npm --prefix cloud test
 ```
 
-兩項測試都應通過。測試涵蓋師生權限、課堂互動和入口改寫，影音服務與儲存層採測試替身。部署時會從根目錄的 `public/` 同步共用前端，並保留雲端版專用的 `cloud/public/group.js`。
+四項測試都應通過。測試涵蓋師生權限、課堂互動、入口改寫和 Realtime 請求格式，影音服務與儲存層採測試替身。部署時會從根目錄的 `public/` 同步共用前端，並保留雲端版專用的 `cloud/public/group.js`。
 
 ## 2. 準備自己的 Cloudflare 帳號
 
@@ -67,4 +67,8 @@ npx wrangler secret put CF_TURN_API_TOKEN
 3. 用教師電腦與行動網路手機實測雙向相機和聲音、教材分享、聊天室、投票與文字雲。分組至少需要兩位學生。再確認教師可召回全班、結束課堂及匯出留言。
 4. 首次開啟子網域若遇到 TLS 憑證錯誤，可稍候重試，並在 **Workers & Pages → Settings → Domains & Routes** 確認 `workers.dev` 已啟用。
 
-兩個公開入口與課堂查詢已在原始部署通過 HTTP 檢查。跨網路實機影音與容量須在各自部署的環境驗收。
+兩個公開入口與課堂查詢已在原始部署通過 HTTP 檢查。2026-12-01 的實測紀錄確認修正後可開課、入班、傳送相機和分享畫面。跨網路實機影音與容量須在各自部署的環境驗收。
+
+## 5. 相機或分享畫面無法接通
+
+若看到「暫時無法接通 Cloudflare Realtime 影音伺服器」，先確認 Worker 使用含此修正的版本。建立影音工作階段時，`POST /sessions/new` 必須省略請求主體。程式會清除 SFU 和 TURN 憑證值首尾的空白與換行，避免 PowerShell 管線帶入的換行影響驗證。若仍無法接通，確認 Worker Secrets 中的 App ID 與 API Token 屬於同一個 SFU App。 [Realtime 工作階段說明](https://developers.cloudflare.com/realtime/sfu/concepts/sessions-tracks/) · [Realtime 錯誤碼](https://developers.cloudflare.com/realtime/sfu/observability/error-codes/)

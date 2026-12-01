@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ClassroomHub } from '../src/classroom-hub.js';
+import { createRealtimeSession, generateIceServers } from '../src/realtime.js';
 import worker from '../src/worker.js';
 
 function createMockSql() {
@@ -260,4 +261,42 @@ test('Worker 靜態 HTML 注入明亮主題與固定入口路徑改寫', async (
   const teacherHtml = await teacherRes.text();
   assert.match(teacherHtml, /data-classroom-theme="light"/);
   assert.match(teacherHtml, /<form id="entry">/);
+});
+
+test('建立 Realtime 影音工作階段時送出無主體的 POST，並清除憑證尾端換行', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ sessionId: 'test-session' }));
+
+  const session = await createRealtimeSession({
+    CF_REALTIME_APP_ID: 'test-app\r\n',
+    CF_REALTIME_APP_SECRET: 'test-sfu-token\r\n',
+  });
+
+  assert.equal(session, 'test-session');
+  assert.equal(fetch.mock.callCount(), 1);
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url, 'https://rtc.live.cloudflare.com/v1/apps/test-app/sessions/new');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.body, undefined);
+  assert.deepEqual(options.headers, { Authorization: 'Bearer test-sfu-token' });
+});
+
+test('申請 TURN 憑證時清除 Key ID 和權杖尾端換行，並保留 JSON 主體', async t => {
+  const iceServers = [{ urls: ['turn:turn.cloudflare.com:3478'] }];
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ iceServers }, { status: 201 }));
+
+  assert.deepEqual(await generateIceServers({
+    CF_TURN_KEY_ID: 'test-key\r\n',
+    CF_TURN_API_TOKEN: 'test-turn-token\r\n',
+  }), { iceServers, iceTransportPolicy: 'all' });
+  assert.equal(fetch.mock.callCount(), 1);
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url, 'https://rtc.live.cloudflare.com/v1/turn/keys/test-key/credentials/generate-ice-servers');
+  assert.equal(options.method, 'POST');
+  assert.deepEqual(options.headers, {
+    Authorization: 'Bearer test-turn-token',
+    'Content-Type': 'application/json',
+  });
+  assert.deepEqual(JSON.parse(options.body), { ttl: 86400 });
 });
