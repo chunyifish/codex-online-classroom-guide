@@ -1,0 +1,14 @@
+{
+  "name": "online-classroom-cloudflare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync-public": "node scripts/sync-public.mjs",
+    "dev": "wrangler dev",
+    "deploy": "node scripts/sync-public.mjs && wrangler deploy",
+    "test": "node --test test/classroom-hub.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

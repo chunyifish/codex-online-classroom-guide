@@ -1,0 +1,470 @@
+const draftKey = 'classroom-poll-draft';
+let temporaryDraft;
+
+function readDraft() {
+  if (temporaryDraft !== undefined) return temporaryDraft;
+  try {
+    return JSON.parse(localStorage.getItem(draftKey));
+  } catch {
+    return null;
+  }
+}
+
+export function openDraftEditor(view, onSave) {
+  const draft = readDraft();
+  view['draft-question'].value = draft?.question ?? '';
+  const optionFields = view['draft-options'];
+  optionFields.replaceChildren();
+  function updateOptionButtons() {
+    view['add-draft-option'].disabled = optionFields.children.length >= 6;
+    view['remove-draft-option'].hidden = optionFields.children.length <= 2;
+  }
+  function addOption(value = '') {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    const number = optionFields.children.length + 1;
+    label.append('選項 ' + number, input);
+    input.type = 'text';
+    input.maxLength = 80;
+    input.required = true;
+    input.value = value;
+    optionFields.append(label);
+    updateOptionButtons();
+    return input;
+  }
+  for (const option of draft?.options ?? ['', '']) addOption(option);
+  view['add-draft-option'].onclick = () => addOption().focus();
+  view['remove-draft-option'].onclick = () => {
+    optionFields.lastElementChild.remove();
+    updateOptionButtons();
+    optionFields.lastElementChild.querySelector('input').focus();
+  };
+  view['draft-state'].textContent = '';
+  const dialog = view['poll-draft'];
+  view['cancel-draft'].onclick = () => dialog.close();
+  view['clear-draft'].hidden = !draft;
+  view['clear-draft'].onclick = () => {
+    try {
+      localStorage.removeItem(draftKey);
+      temporaryDraft = undefined;
+    } catch {
+      temporaryDraft = null;
+    }
+    dialog.close();
+    onSave('已清除投票草稿。');
+  };
+  view['poll-draft-form'].onsubmit = event => {
+    event.preventDefault();
+    const question = view['draft-question'].value.trim();
+    const options = [...optionFields.querySelectorAll('input')].map(input => input.value.trim());
+    if (!question || question.length > 240 || options.length < 2 || options.length > 6 ||
+        options.some(text => !text || text.length > 80) || new Set(options).size !== options.length) {
+      view['draft-state'].textContent = '請輸入題目與 2 到 6 個不同的選項，每個選項最多 80 字。';
+      return;
+    }
+    const next = { question, options };
+    let saved = true;
+    try {
+      localStorage.setItem(draftKey, JSON.stringify(next));
+      temporaryDraft = undefined;
+    } catch {
+      temporaryDraft = next;
+      saved = false;
+    }
+    dialog.close();
+    onSave(saved ? '已儲存投票草稿。' : '草稿已暫存在此頁，請在關閉前開始調查。');
+  };
+  dialog.showModal();
+}
+
+export function classroom({ view, initial, post, onEnd, report, status }) {
+  let current = initial;
+  let closed = false;
+  let panel = 'chat';
+  let material = false;
+  let inBreakout = false;
+  let exportWasHidden;
+  let restorePanel;
+  let unread = 0;
+  let chatRequest;
+  let displayedPoll;
+  let displayedCloud;
+  const seen = new Set();
+  const teacher = initial.teacher;
+  const supported = Object.hasOwn(initial, 'survey');
+  const main = view.meeting.closest('main');
+  const brandHeader = main.querySelector(':scope > header');
+  const roomHeading = view.meeting.querySelector('.room-heading');
+  const controls = view.meeting.querySelector('.room-controls');
+  const stage = view['share-stage'];
+  const gallery = view['group-videos'];
+  const light = document.documentElement.classList.contains('classroom-light');
+  view.meeting.classList.add('classroom-active');
+  main.classList.add('teaching-wide');
+  view['class-tools'].hidden = false;
+  if (light) {
+    brandHeader.classList.add('room-brand');
+    roomHeading.prepend(brandHeader);
+    view['light-tools'].hidden = false;
+    if (teacher) view['light-tools-menu'].prepend(view.leave);
+    view['light-participants-toggle'].onclick = () => {
+      const collapsed = view.meeting.classList.toggle('gallery-collapsed');
+      view['light-participants-toggle'].setAttribute('aria-expanded', String(!collapsed));
+      view['light-participants-toggle'].textContent = collapsed ? '顯示參與者' : '收合參與者';
+      fitShare();
+    };
+  }
+  view['show-chat'].hidden = !supported;
+  view['poll-heading'].textContent = teacher ? '單題投票' : '課堂調查';
+  view['live-lesson-title'].textContent = initial.title;
+  view['live-lesson-title'].hidden = false;
+  view['invite-box'].hidden = !teacher;
+  view['invite-label'].textContent = '學生入班連結';
+  view.copy.textContent = light ? '複製入班連結' : '複製學生入班連結';
+  if (light) view.copy.setAttribute('aria-label', '複製學生入班連結');
+  view['end-lesson'].hidden = !teacher;
+  view['chat-text'].value = '';
+  view['cloud-topic'].value = '';
+  view['cloud-word'].value = '';
+  view['chat-messages'].replaceChildren();
+
+  function panelLabels() {
+    view['show-chat'].hidden = inBreakout || !supported;
+    view['show-chat'].textContent = !light && unread ? '聊天室（' + unread + '）' : '聊天室';
+    const running = Boolean(current.survey?.open);
+    if (light) {
+      if (unread) {
+        view['show-chat'].dataset.unread = unread === 100 ? '99+' : String(unread);
+        view['show-chat'].setAttribute('aria-label', '聊天室，' + unread + ' 則未讀留言');
+      } else {
+        view['show-chat'].removeAttribute('data-unread');
+        view['show-chat'].removeAttribute('aria-label');
+      }
+      const pollAvailable = !inBreakout && running;
+      view['light-tools'].toggleAttribute('data-poll-open', pollAvailable);
+      if (pollAvailable) view['light-tools'].setAttribute('aria-label', '課堂工具，有投票進行中');
+      else view['light-tools'].removeAttribute('aria-label');
+    }
+    view['show-poll'].hidden = inBreakout || !supported || (!teacher && !running && panel !== 'poll');
+    view['show-poll'].textContent = teacher
+      ? (running ? '單題投票（進行中）' : '單題投票')
+      : (running ? '填寫調查' : '查看投票狀態');
+    view['show-cloud'].hidden = inBreakout || !Object.hasOwn(current, 'wordCloud') || (!teacher && !current.wordCloud);
+    view['show-cloud'].textContent = current.wordCloud?.open && !teacher && !current.wordCloud.submitted
+      ? '參與文字雲' : '文字雲';
+  }
+
+  function showPanel(next) {
+    panel = supported && !inBreakout ? next : null;
+    view['lesson-activity'].hidden = !panel;
+    view.meeting.classList.toggle('discussion-visible', Boolean(panel));
+    view['chat-panel'].hidden = panel !== 'chat';
+    view['poll-panel'].hidden = panel !== 'poll';
+    view['cloud-panel'].hidden = panel !== 'cloud';
+    view['show-chat'].setAttribute('aria-pressed', String(panel === 'chat'));
+    view['show-poll'].setAttribute('aria-pressed', String(panel === 'poll'));
+    view['show-cloud'].setAttribute('aria-pressed', String(panel === 'cloud'));
+    if (panel === 'chat') {
+      unread = 0;
+      view['chat-messages'].scrollTop = view['chat-messages'].scrollHeight;
+    }
+    panelLabels();
+  }
+
+  function fitShare() {
+    const bottom = controls.getBoundingClientRect().top;
+    view.meeting.style.setProperty('--controls-height', controls.offsetHeight + 'px');
+    if (!material || !bottom) return;
+    const stageBounds = stage.getBoundingClientRect();
+    const top = stageBounds.top + window.scrollY;
+    const sideGallery = light && matchMedia('(min-width: 1000px)').matches;
+    const stripHeight = sideGallery ? 0 : gallery.offsetHeight;
+    const gap = stripHeight ? parseFloat(getComputedStyle(gallery).marginTop) : 0;
+    const shareHeight = Math.max(1, Math.floor(bottom - top - stripHeight - gap - 8)) + 'px';
+    (light ? view.meeting : stage).style.setProperty('--share-height', shareHeight);
+    if (gallery.scrollWidth > gallery.clientWidth || (sideGallery && gallery.scrollHeight > gallery.clientHeight)) gallery.tabIndex = 0;
+    else gallery.removeAttribute('tabindex');
+  }
+
+  const layoutObserver = new ResizeObserver(fitShare);
+  for (const element of [controls, roomHeading, brandHeader,
+    view['breakout-summary'], gallery]) layoutObserver.observe(element);
+  window.addEventListener('resize', fitShare);
+  window.visualViewport?.addEventListener('resize', fitShare);
+
+  function messageReceived(message, notify = true) {
+    if (closed || seen.has(message.id)) return;
+    seen.add(message.id);
+    const list = view['chat-messages'];
+    const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    const item = document.createElement('li');
+    const author = document.createElement('strong');
+    author.textContent = message.name + (message.teacher ? '（教師）' : '');
+    const text = document.createElement('p');
+    text.textContent = message.text;
+    item.dataset.message = message.id;
+    item.append(author, text);
+    list.append(item);
+    if (list.children.length > 100) {
+      seen.delete(list.firstElementChild.dataset.message);
+      list.firstElementChild.remove();
+    }
+    if (atEnd) list.scrollTop = list.scrollHeight;
+    if (notify && panel !== 'chat') unread = Math.min(unread + 1, 100);
+    panelLabels();
+  }
+
+  function refreshDraft() {
+    const draft = readDraft();
+    view['saved-poll'].textContent = draft ? '已儲存：' + draft.question : '先編輯並儲存一題投票。';
+    view['draft-option-preview'].replaceChildren(...(draft?.options ?? []).map(option => {
+      const item = document.createElement('li');
+      item.textContent = option;
+      return item;
+    }));
+    view['launch-poll'].disabled = !draft || Boolean(current.survey?.open);
+  }
+
+  function render(snapshot) {
+    if (closed || snapshot.version < current.version) return;
+    current = snapshot;
+    renderCloud(snapshot.wordCloud);
+    const survey = snapshot.survey;
+    const running = Boolean(survey?.open);
+    view['poll-question'].hidden = !survey;
+    view['poll-question'].textContent = survey?.question ?? '';
+    view['vote-form'].hidden = teacher || !running || survey.choice !== null;
+    view['close-poll'].hidden = !teacher || !running;
+    view['poll-tools'].hidden = !teacher || running;
+    const counts = teacher ? survey?.counts : undefined;
+    view['poll-results'].hidden = !counts;
+    const total = counts?.reduce((sum, count) => sum + count, 0) ?? 0;
+    view['poll-state'].dataset.state = !running ? 'idle' : !teacher && survey.choice !== null ? 'voted' : 'open';
+    if (!survey) {
+      view['poll-state'].textContent = '';
+    } else if (counts) {
+      view['poll-state'].textContent = (running ? '調查進行中' : '調查已結束') + ' · ' + total + ' 票';
+    } else if (!running) {
+      view['poll-state'].textContent = '教師已結束調查。';
+    } else {
+      view['poll-state'].textContent = survey.choice === null ? '請選擇一個選項。' : '已投票：' + survey.options[survey.choice];
+    }
+
+    const newPoll = survey?.id !== displayedPoll;
+    if (newPoll) {
+      displayedPoll = survey?.id;
+      view['poll-options'].replaceChildren(...(survey?.options ?? []).map((option, index) => {
+        const label = document.createElement('label');
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'poll-choice';
+        radio.value = String(index);
+        radio.required = true;
+        label.append(radio, option);
+        return label;
+      }));
+    }
+    view['poll-results'].replaceChildren(...(counts ?? []).map((count, index) => {
+      const row = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = survey.options[index];
+      const tally = document.createElement('strong');
+      tally.textContent = count + ' 票';
+      if (light) row.append(label, tally);
+      else row.textContent = label.textContent + '　' + tally.textContent;
+      row.style.setProperty('--poll-share', (total ? count / total * 100 : 0) + '%');
+      return row;
+    }));
+    refreshDraft();
+    if (newPoll && running && !teacher && panel && !view['chat-text'].value.trim()) showPanel('poll');
+    else panelLabels();
+  }
+
+  function renderCloud(cloud) {
+    if (cloud?.id !== displayedCloud) {
+      displayedCloud = cloud?.id;
+      view['cloud-word'].value = '';
+    }
+    view['cloud-publish'].hidden = !teacher || Boolean(cloud?.open);
+    view['cloud-question'].hidden = !cloud;
+    view['cloud-question'].textContent = cloud?.question ?? '';
+    view['cloud-response'].hidden = teacher || !cloud?.open || cloud.submitted;
+    view['close-cloud'].hidden = !teacher || !cloud?.open;
+    const words = [...(cloud?.words ?? [])].sort((a, b) => b.count - a.count || a.text.localeCompare(b.text, 'zh-TW'));
+    const total = words.reduce((sum, word) => sum + word.count, 0);
+    view['cloud-status'].textContent = !cloud ? '' : [
+      cloud.open ? '收集中' : '收集已結束',
+      total + ' 則回覆',
+      !teacher && cloud.submitted ? '已送出' : '',
+    ].filter(Boolean).join(' · ');
+    const largest = words[0]?.count ?? 1;
+    view['cloud-words'].hidden = !words.length;
+    view['cloud-words'].replaceChildren(...words.map(({ text, count }) => {
+      const item = document.createElement('li');
+      item.style.setProperty('--word-size', (largest === 1 ? 1.2 : 1 + 1.2 * Math.log(count) / Math.log(largest)) + 'rem');
+      item.append(text);
+      const frequency = document.createElement('small');
+      frequency.textContent = count + ' 次';
+      item.append(frequency);
+      return item;
+    }));
+  }
+
+  function run(button, action) {
+    button.disabled = true;
+    Promise.resolve().then(action).catch(error => {
+      if (!closed) report(error);
+    }).finally(() => {
+      button.disabled = false;
+      if (button === view['launch-poll']) refreshDraft();
+    });
+  }
+
+  for (const next of ['chat', 'poll', 'cloud']) {
+    view['show-' + next].onclick = () => {
+      if (light && view['light-tools-menu'].matches(':popover-open')) view['light-tools-menu'].hidePopover();
+      restorePanel = undefined;
+      showPanel(panel === next ? null : next);
+      if (panel && matchMedia('(max-width: 780px)').matches) {
+        view['lesson-activity'].scrollIntoView({ block: 'start' });
+      }
+    };
+  }
+
+  view['full-material'].onclick = () => {
+    const tile = view.meeting.querySelector('.shared-content');
+    if (!tile) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(report);
+    } else if (tile.requestFullscreen) {
+      tile.requestFullscreen().catch(report);
+    } else {
+      tile.querySelector('video').webkitEnterFullscreen?.();
+    }
+  };
+
+  view['edit-poll'].onclick = () => openDraftEditor(view, message => {
+    refreshDraft();
+    status(message);
+  });
+  view['launch-poll'].onclick = () => run(view['launch-poll'], async () => {
+    const draft = readDraft();
+    if (!draft) return;
+    render(await post('/class-poll', { ...draft, action: 'publish' }));
+  });
+  view['close-poll'].onclick = () => run(view['close-poll'], async () =>
+    render(await post('/class-poll', { action: 'close', poll: current.survey.id })),
+  );
+  view['vote-form'].onsubmit = event => {
+    event.preventDefault();
+    const selected = new FormData(event.currentTarget).get('poll-choice');
+    if (selected === null) return;
+    run(view['send-vote'], async () => render(await post('/class-vote', { poll: current.survey.id, choice: Number(selected) })));
+  };
+  function wordCloudAction(data) {
+    return post('/class-poll', { ...data, activity: 'word-cloud' });
+  }
+  view['cloud-publish'].onsubmit = event => {
+    event.preventDefault();
+    const question = view['cloud-topic'].value.trim();
+    run(view['launch-cloud'], async () => {
+      render(await wordCloudAction({ action: 'publish', question }));
+      if (view['cloud-topic'].value.trim() === question) view['cloud-topic'].value = '';
+    });
+  };
+  view['cloud-response'].onsubmit = event => {
+    event.preventDefault();
+    const word = view['cloud-word'].value.trim();
+    run(view['send-cloud'], async () => render(await wordCloudAction({
+      action: 'submit', cloud: current.wordCloud.id, word,
+    })));
+  };
+  view['close-cloud'].onclick = () => run(view['close-cloud'], async () => render(await wordCloudAction({
+    action: 'close', cloud: current.wordCloud.id,
+  })));
+  view['chat-form'].onsubmit = event => {
+    event.preventDefault();
+    const text = view['chat-text'].value.trim();
+    if (!text) return;
+    if (chatRequest?.text !== text) chatRequest = { id: crypto.randomUUID(), text };
+    run(view['send-chat'], async () => {
+      await post('/class-chat', chatRequest);
+      if (view['chat-text'].value.trim() === text) view['chat-text'].value = '';
+      chatRequest = undefined;
+    });
+  };
+  view['end-lesson'].onclick = () => run(view['end-lesson'], async () => {
+    const result = await post('/class-end', {});
+    onEnd(result.title);
+  });
+  showPanel(null);
+  for (const message of initial.messages ?? []) messageReceived(message, false);
+  render(initial);
+
+  return {
+    render,
+    messageReceived,
+    setBreakout(active) {
+      if (active === inBreakout) return;
+      inBreakout = active;
+      restorePanel = undefined;
+      if (active) {
+        exportWasHidden = view['live-chat-export'].hidden;
+        view['live-chat-export'].hidden = true;
+      } else {
+        view['live-chat-export'].hidden = exportWasHidden;
+      }
+      showPanel(null);
+    },
+    material(active) {
+      if (active === material) {
+        if (active) fitShare();
+        return;
+      }
+      material = active;
+      view['full-material'].hidden = !active;
+      view.meeting.classList.toggle('material-active', active);
+      if (active && panel) {
+        restorePanel = panel;
+        showPanel(null);
+      } else if (!active && restorePanel) {
+        showPanel(restorePanel);
+        restorePanel = undefined;
+      }
+      if (!active) gallery.removeAttribute('tabindex');
+      fitShare();
+    },
+    close() {
+      closed = true;
+      layoutObserver.disconnect();
+      window.removeEventListener('resize', fitShare);
+      window.visualViewport?.removeEventListener('resize', fitShare);
+      view.meeting.style.removeProperty('--controls-height');
+      view.meeting.style.removeProperty('--share-height');
+      stage.style.removeProperty('--share-height');
+      gallery.removeAttribute('tabindex');
+      view['lesson-activity'].hidden = true;
+      view['class-tools'].hidden = true;
+      if (light) {
+        brandHeader.classList.remove('room-brand');
+        main.prepend(brandHeader);
+        view.copy.removeAttribute('aria-label');
+        if (view['light-tools-menu'].matches(':popover-open')) view['light-tools-menu'].hidePopover();
+        view['light-tools'].hidden = true;
+        view['light-participants-toggle'].onclick = null;
+        view['light-participants-toggle'].setAttribute('aria-expanded', 'true');
+        view['light-participants-toggle'].textContent = '收合參與者';
+        view.meeting.classList.remove('gallery-collapsed');
+        if (teacher) view['end-lesson'].before(view.leave);
+      }
+      view['full-material'].hidden = true;
+      view.meeting.classList.remove('classroom-active', 'discussion-visible', 'material-active');
+      main.classList.remove('teaching-wide');
+      view['live-lesson-title'].hidden = true;
+      view['invite-box'].hidden = false;
+      view['invite-label'].textContent = '邀請連結';
+      view.copy.textContent = '複製連結';
+      view['end-lesson'].hidden = true;
+    },
+  };
+}

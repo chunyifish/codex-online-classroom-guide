@@ -1,14 +1,17 @@
 # 自建線上同步教學平台
 
-本儲存庫提供可執行的臺灣繁體中文教室，使用瀏覽器原生 WebRTC、Node.js 和 Go／Pion SFU。內建明亮介面、教師開課、學生入班、教材分享、聊天室、投票、文字雲、分組、舉手、浮動表情和教師本機錄影。
+本儲存庫提供可執行的臺灣繁體中文教室，內建教師開課、學生入班、教材分享、聊天室、投票、文字雲、分組、舉手、表情和教師本機錄影。
+
+- [Cloudflare 雲端版](docs/Cloudflare雲端部署指南.md)使用 Workers、SQLite Durable Objects 和 Cloudflare Realtime SFU／TURN。部署完成後由 Cloudflare 提供服務。
+- 本機自架版使用 Node.js、瀏覽器原生 WebRTC 和 Go／Pion SFU。依下方說明啟動。
 
 ## 交給另一台電腦的 Codex
 
 將 [這個 GitHub 儲存庫](https://github.com/chunyifish/codex-online-classroom-guide) 和以下指令一起貼上。
 
-> 請下載這個儲存庫到獨立資料夾，閱讀 AGENTS.md 和 README.md。先確認本機作業系統、Node.js、Go 和瀏覽器。能完成的安裝、建置與啟動請直接完成。如果缺工具、PATH、管理員權限或帳號設定，請逐項告訴我缺什麼、用哪個官方來源補齊、完成後如何驗證，再接續操作。教師密碼由我在本機設定。請走完教師開課、學生入班、教材分享、聊天、投票與下課。若我要求上網，再依公開部署文件使用我自己的站台與上游，並分開回報本機、合成影音和實體跨網路的驗收結果。
+> 請下載這個儲存庫到獨立資料夾，讀取 AGENTS.md、README.md 和 docs/Cloudflare雲端部署指南.md。依指南安裝相依套件並執行測試，接著用我的 Cloudflare 帳號部署一間新教室。需要登入、建立 Realtime 憑證或輸入教師開課密碼時，請告訴我在哪個介面操作。部署完成後，請驗證公開師生入口與課堂查詢，另記錄實機影音、分享、分組與留言匯出的驗收結果。
 
-## 下載和檢查
+## 本機自架版的下載和檢查
 
 ```sh
 git clone https://github.com/chunyifish/codex-online-classroom-guide.git

@@ -1,0 +1,886 @@
+import {
+  appendChat,
+  chatArchiveInfo,
+  createChatArchive,
+  ensureChatSchema,
+  exportChat,
+  timingSafeEqualStrings,
+} from './chat-store.js';
+import * as defaultRealtime from './realtime.js';
+
+const fixedPrefix = '/ntputec';
+const GROUP_CAPACITY = 200;
+const TRACK_LIMIT = 6;
+const CLASS_TTL = 12 * 60 * 60 * 1000;
+const CHAT_LIMIT = 100;
+const reactions = new Set(['love', 'like', 'celebrate', 'clap', 'laugh', 'surprise', 'sad', 'think', 'disagree']);
+
+function randomBase64Url(byteLength) {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function randomInt(max) {
+  const limit = Math.floor(0x100000000 / max) * max;
+  const buf = new Uint32Array(1);
+  while (true) {
+    crypto.getRandomValues(buf);
+    if (buf[0] < limit) return buf[0] % max;
+  }
+}
+
+function jsonResponse(status, data) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+export class ClassroomHub {
+  constructor(ctx, env, realtime = defaultRealtime) {
+    this.ctx = ctx;
+    this.env = env;
+    this.rt = realtime;
+    this.sql = ctx.storage.sql;
+    ensureChatSchema(this.sql);
+
+    this.rooms = new Map();
+    this.members = new Map();
+    this.endedClasses = new Map();
+    this.classroomMediaRooms = new Set();
+    this.fixedClass = undefined;
+    this.fixedClassOpening = false;
+    this.creatingClasses = 0;
+  }
+
+  roster(room) {
+    return {
+      type: 'roster',
+      host: room.host,
+      active: room.active,
+      participants: [...room.members].map(({
+        id, mediaId, name, mic, camera, sharing, identity, handRaisedAt, sfuPublish,
+      }) => ({
+        id: mediaId ?? id,
+        name,
+        mic,
+        camera,
+        sharing,
+        published: Boolean(sfuPublish?.sessionId),
+        ...(identity && { handRaisedAt: handRaisedAt ?? null }),
+      })),
+    };
+  }
+
+  publishRoster(room) {
+    if (room.mode !== 'group' || room.rosterTimer || !room.members.size) return;
+    room.rosterTimer = setTimeout(() => {
+      room.rosterTimer = null;
+      const update = this.roster(room);
+      for (const member of room.members) {
+        if (!member.active) continue;
+        member.events = member.events.filter(event => event.type !== 'roster');
+        this.send(member, { ...update, mediaEpoch: member.mediaEpoch });
+      }
+    }, 120);
+  }
+
+  send(member, data) {
+    member.events.push(data);
+    if (member.poll) this.finishPoll(member);
+  }
+
+  finishPoll(member) {
+    const pending = member.poll;
+    if (!pending) return;
+    member.poll = null;
+    clearTimeout(pending.timeout);
+    if (pending.cleanupAbort) pending.cleanupAbort();
+    pending.resolve(jsonResponse(200, { events: member.events.splice(0) }));
+  }
+
+  renew(member) {
+    clearTimeout(member.timeout);
+    member.timeout = setTimeout(() => this.remove(member), 45000);
+  }
+
+  poll(member, signal) {
+    if (member.poll) return jsonResponse(409, { error: '已有另一個房間連線。' });
+    this.renew(member);
+    const firstPoll = !member.active;
+    member.active = true;
+    const [first, second] = member.room.members;
+    if (member.room.mode === 'group') {
+      if (firstPoll) {
+        this.send(member, { ...this.roster(member.mediaRoom ?? member.room), mediaEpoch: member.mediaEpoch });
+        if (member.room.lesson) this.send(member, this.classroomSnapshot(member));
+      }
+    } else if (!member.room.pair && first?.active && second?.active) {
+      const pair = crypto.randomUUID();
+      member.room.pair = pair;
+      this.send(first, { type: 'peer-ready', pair, initiator: true, name: second.name });
+      this.send(second, { type: 'peer-ready', pair, initiator: false, name: first.name });
+    }
+    if (member.events.length) return jsonResponse(200, { events: member.events.splice(0) });
+    return new Promise(resolve => {
+      const pending = {
+        resolve,
+        timeout: setTimeout(() => this.finishPoll(member), 15000),
+        cleanupAbort: null,
+      };
+      if (signal) {
+        const onAbort = () => {
+          if (member.poll === pending) {
+            clearTimeout(pending.timeout);
+            member.poll = null;
+            resolve(jsonResponse(200, { events: [] }));
+          }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        pending.cleanupAbort = () => signal.removeEventListener('abort', onAbort);
+      }
+      member.poll = pending;
+    });
+  }
+
+  closeMemberMedia(member) {
+    const pub = member.sfuPublish;
+    member.sfuPublish = null;
+    member.sfuSubscribe = null;
+    if (pub?.sessionId) {
+      const mids = [pub.audioMid, pub.videoMid].filter(Boolean);
+      this.rt.closeRealtimeTracks(this.env, pub.sessionId, mids, true).catch(() => {});
+    }
+  }
+
+  remove(member) {
+    const { room, token } = member;
+    if (!this.members.delete(token)) return;
+    clearTimeout(member.timeout);
+    room.members.delete(member);
+    if (member.identity?.connection === member) member.identity.connection = null;
+    if (room.mode === 'group') {
+      if (room.lesson) {
+        this.detachClassroomMedia(member);
+        if (!room.lesson.closing) this.publishBreakouts(room);
+      } else {
+        this.closeMemberMedia(member);
+        if (room.host === member.id) room.host = room.members.values().next().value?.id;
+        this.publishRoster(room);
+      }
+    } else if (room.pair) {
+      room.pair = null;
+      for (const other of room.members) this.send(other, { type: 'peer-left' });
+    }
+    if (!room.members.size && !room.lesson) this.rooms.delete(room.id);
+    this.finishPoll(member);
+  }
+
+  classroomSnapshot(member) {
+    const { room, identity } = member;
+    const { title, poll, wordCloud, version } = room.lesson;
+    const snapshot = { type: 'classroom', title, teacher: identity.teacher, version, survey: null, wordCloud: null };
+    if (wordCloud) {
+      const { id, question, open, words, submissions } = wordCloud;
+      snapshot.wordCloud = { id, question, open, words: [...words.values()], submitted: submissions.has(identity) };
+    }
+    if (poll) {
+      const { id, question, options, open, counts, votes } = poll;
+      snapshot.survey = { id, question, options, open, choice: votes.get(identity) ?? null };
+      if (identity.teacher) snapshot.survey.counts = counts;
+    }
+    return snapshot;
+  }
+
+  updateClassroom(room, recipients = room.members) {
+    for (const member of recipients) {
+      member.events = member.events.filter(event => event.type !== 'classroom');
+      this.send(member, this.classroomSnapshot(member));
+    }
+  }
+
+  createClassroomMedia(id, number = 0) {
+    const media = { id, number, mode: 'group', members: new Set(), active: [], host: null };
+    this.classroomMediaRooms.add(media);
+    return media;
+  }
+
+  disposeClassroomMedia(media) {
+    clearTimeout(media.rosterTimer);
+    this.classroomMediaRooms.delete(media);
+  }
+
+  detachClassroomMedia(member) {
+    const media = member.mediaRoom;
+    this.closeMemberMedia(member);
+    if (!media) return;
+    const peer = member.mediaId;
+    media.members.delete(member);
+    if (media.host === peer) media.host = null;
+    this.publishRoster(media);
+  }
+
+  moveClassroomMedia(member, media) {
+    if (member.mediaRoom === media) return;
+    this.detachClassroomMedia(member);
+    member.mediaRoom = media;
+    member.mediaId = crypto.randomUUID();
+    member.mediaEpoch = (member.mediaEpoch ?? 0) + 1;
+    member.mic = member.camera = member.sharing = member.moderated = member.moderating = false;
+    member.handRaisedAt = null;
+    member.events = member.events.filter(event => !['roster', 'breakout-chat', 'moderator-muted', 'reaction'].includes(event.type));
+    media.members.add(member);
+    if (member.identity.teacher) media.host = member.mediaId;
+    this.publishRoster(media);
+  }
+
+  assignBreakout(round, identity) {
+    if (round.assignments.has(identity)) return;
+    const counts = round.groups.map(() => 0);
+    for (const group of round.assignments.values()) counts[group.number - 1]++;
+    const smallest = counts.indexOf(Math.min(...counts));
+    round.assignments.set(identity, round.groups[smallest]);
+  }
+
+  breakoutGroup(member) {
+    const round = member.room.lesson.breakout;
+    return member.identity.teacher ? round?.groups.includes(member.mediaRoom) && member.mediaRoom
+      : round?.assignments.get(member.identity);
+  }
+
+  breakoutSnapshot(member) {
+    const { room, mediaId, mediaEpoch } = member;
+    const { breakout: round } = room.lesson;
+    const group = this.breakoutGroup(member);
+    const snapshot = { type: 'breakout', mediaId, mediaEpoch, group: group?.number ?? null, round: null };
+    if (round) {
+      snapshot.round = { id: round.id, deadline: round.deadline, now: Date.now(), topic: round.topic, notice: round.notice };
+      if (group) snapshot.messages = group.messages;
+    }
+    if (member.identity.teacher) {
+      snapshot.students = [...room.members].filter(person => !person.identity.teacher)
+        .map(({ id, name, identity }) => ({ id, name, group: round?.assignments.get(identity)?.number }));
+      if (round) {
+        snapshot.groups = round.groups.map(groupMedia => ({
+          number: groupMedia.number,
+          students: [...round.assignments].filter(([, g]) => g === groupMedia)
+            .map(([identity]) => ({ name: identity.name, online: Boolean(identity.connection) })),
+        }));
+      }
+    }
+    return snapshot;
+  }
+
+  publishBreakouts(room, except) {
+    for (const member of room.members) {
+      if (member === except) continue;
+      member.events = member.events.filter(event => event.type !== 'breakout');
+      this.send(member, this.breakoutSnapshot(member));
+    }
+  }
+
+  finishBreakout(room) {
+    const { lesson } = room;
+    const round = lesson.breakout;
+    if (!round) return;
+    clearTimeout(round.timer);
+    lesson.breakout = null;
+    for (const member of room.members) this.moveClassroomMedia(member, lesson.mainMedia);
+    for (const group of round.groups) this.disposeClassroomMedia(group);
+    this.publishBreakouts(room);
+  }
+
+  setBreakoutDeadline(room, round, deadline) {
+    clearTimeout(round.timer);
+    round.deadline = deadline;
+    round.timer = setTimeout(() => {
+      if (!room.lesson.closing && room.lesson.breakout === round) this.finishBreakout(room);
+    }, Math.max(0, deadline - Date.now()));
+  }
+
+  handleBreakout(member, data) {
+    const { room, identity } = member;
+    const { lesson } = room;
+    const round = lesson.breakout;
+    const { action } = data;
+    const text = typeof data.text === 'string' ? data.text.trim() : '';
+    if (action === 'message') {
+      const group = this.breakoutGroup(member);
+      if (!group || data.round !== round.id || data.mediaEpoch !== member.mediaEpoch) {
+        return jsonResponse(409, { error: '小組已切換。' });
+      }
+      if (!text || text.length > 500) return jsonResponse(400, { error: '請輸入 1 到 500 字的留言。' });
+      const now = Date.now();
+      if (now - (identity.lastGroupChat ?? 0) < 400) return jsonResponse(429, { error: '請稍候再送出留言。' });
+      identity.lastGroupChat = now;
+      const message = { id: crypto.randomUUID(), name: member.name, teacher: identity.teacher, text };
+      group.messages = [...group.messages, message].slice(-CHAT_LIMIT);
+      for (const recipient of group.members) {
+        const queued = recipient.events.filter(event => event.type === 'breakout-chat');
+        if (queued.length >= CHAT_LIMIT) recipient.events.splice(recipient.events.indexOf(queued[0]), 1);
+        this.send(recipient, { type: 'breakout-chat', mediaEpoch: recipient.mediaEpoch, message });
+      }
+      return jsonResponse(200, {});
+    }
+    if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以管理分組。' });
+    if (action === 'start') {
+      if (round) return jsonResponse(409, { error: '已有一輪分組進行中。' });
+      const { count, minutes, assignments } = data;
+      const students = [...room.members].filter(person => !person.identity.teacher);
+      if (!Number.isInteger(count) || count < 2 || count > Math.min(30, students.length) ||
+          !Number.isInteger(minutes) || minutes < 1 || minutes > 60 || !text || text.length > 300 ||
+          !Array.isArray(assignments) || assignments.length > GROUP_CAPACITY) {
+        return jsonResponse(400, { error: '請確認組數、1 到 60 分鐘的時間與討論題目。' });
+      }
+      const requested = new Map();
+      for (const entry of assignments) {
+        if (!Array.isArray(entry) || typeof entry[0] !== 'string' || requested.has(entry[0]) ||
+            !Number.isInteger(entry[1]) || entry[1] < 1 || entry[1] > count) {
+          return jsonResponse(400, { error: '請重新確認分組名單。' });
+        }
+        requested.set(entry[0], entry[1]);
+      }
+      const newRound = { id: crypto.randomUUID(), topic: text, assignments: new Map(), groups: [] };
+      for (let number = 1; number <= count; number++) {
+        const group = this.createClassroomMedia(crypto.randomUUID(), number);
+        group.messages = [];
+        newRound.groups.push(group);
+      }
+      for (const student of students) {
+        if (requested.has(student.id)) newRound.assignments.set(student.identity, newRound.groups[requested.get(student.id) - 1]);
+      }
+      for (let index = students.length - 1; index > 0; index--) {
+        const other = randomInt(index + 1);
+        [students[index], students[other]] = [students[other], students[index]];
+      }
+      for (const student of students) this.assignBreakout(newRound, student.identity);
+      if (new Set(newRound.assignments.values()).size !== count) {
+        for (const group of newRound.groups) this.disposeClassroomMedia(group);
+        return jsonResponse(400, { error: '請讓每組至少有一位學生。' });
+      }
+      lesson.breakout = newRound;
+      this.setBreakoutDeadline(room, newRound, Date.now() + minutes * 60000);
+      for (const student of students) this.moveClassroomMedia(student, this.breakoutGroup(student));
+    } else {
+      if (!round || data.round !== round.id) return jsonResponse(409, { error: '這輪分組已結束。' });
+      if (action === 'visit' && Number.isInteger(data.group) && data.group >= 0 && data.group <= round.groups.length) {
+        this.moveClassroomMedia(member, round.groups[data.group - 1] ?? lesson.mainMedia);
+      } else if (action === 'announce' && text && text.length <= 300) {
+        round.notice = { id: crypto.randomUUID(), text };
+      } else if (action === 'extend' && Number.isInteger(data.minutes) && data.minutes >= 1 && data.minutes <= 15) {
+        this.setBreakoutDeadline(room, round, Math.min(round.deadline + data.minutes * 60000, Date.now() + 3600000));
+      } else if (action === 'wrap') {
+        this.setBreakoutDeadline(room, round, Math.min(round.deadline, Date.now() + 60000));
+      } else if (action === 'finish') {
+        this.finishBreakout(room);
+        return jsonResponse(200, {});
+      } else {
+        return jsonResponse(400, { error: '請確認分組操作與輸入內容。' });
+      }
+    }
+    this.publishBreakouts(room);
+    return jsonResponse(200, {});
+  }
+
+  async endClass(room) {
+    if (room.lesson.closing) return;
+    room.lesson.closing = true;
+    room.lesson.ended = true;
+    clearTimeout(room.lesson.timeout);
+    clearTimeout(room.lesson.cloudUpdate);
+    clearTimeout(room.lesson.breakout?.timer);
+    clearTimeout(room.rosterTimer);
+    this.endedClasses.set(room.id, room.lesson.title);
+    setTimeout(() => this.endedClasses.delete(room.id), CLASS_TTL)?.unref?.();
+    this.rooms.delete(room.id);
+    if (this.fixedClass === room) this.fixedClass = undefined;
+    for (const member of [...room.members]) {
+      this.send(member, { type: 'classroom-ended', title: room.lesson.title });
+      this.remove(member);
+    }
+    this.disposeClassroomMedia(room.lesson.mainMedia);
+    for (const group of room.lesson.breakout?.groups ?? []) this.disposeClassroomMedia(group);
+  }
+
+  handleWordCloud(member, data) {
+    const { room, identity } = member;
+    const { lesson } = room;
+    const cloud = lesson.wordCloud;
+    if (data.action === 'submit') {
+      if (identity.teacher) return jsonResponse(403, { error: '請由學生送出關鍵詞。' });
+      if (!cloud || data.cloud !== cloud.id) return jsonResponse(409, { error: '這一題文字雲已更新。' });
+      if (cloud.submissions.has(identity)) return jsonResponse(200, this.classroomSnapshot(member));
+      if (!cloud.open) return jsonResponse(409, { error: '已停止收集關鍵詞。' });
+      const word = typeof data.word === 'string' ? data.word.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
+      if (!word || word.length > 24 || /[\p{Cc}\p{Cf}]/u.test(word)) {
+        return jsonResponse(400, { error: '請輸入 1 到 24 字的關鍵詞。' });
+      }
+      const key = word.toLowerCase();
+      const previous = cloud.words.get(key);
+      cloud.words.set(key, { text: previous?.text ?? word, count: (previous?.count ?? 0) + 1 });
+      cloud.submissions.add(identity);
+    } else {
+      if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以操作。' });
+      if (data.action === 'publish') {
+        if (cloud?.open) return jsonResponse(409, { error: '請先結束目前的文字雲。' });
+        const question = typeof data.question === 'string' ? data.question.trim() : '';
+        if (!question || question.length > 240) return jsonResponse(400, { error: '請輸入 1 到 240 字的題目。' });
+        lesson.wordCloud = { id: crypto.randomUUID(), question, open: true, words: new Map(), submissions: new Set() };
+      } else if (data.action === 'close' && cloud?.open && data.cloud === cloud.id) {
+        cloud.open = false;
+      } else {
+        return jsonResponse(409, { error: '目前沒有可結束的文字雲。' });
+      }
+    }
+    lesson.version++;
+    if (data.action === 'submit') {
+      lesson.cloudUpdate ??= setTimeout(() => {
+        lesson.cloudUpdate = null;
+        this.updateClassroom(room);
+      }, 120);
+    } else {
+      clearTimeout(lesson.cloudUpdate);
+      lesson.cloudUpdate = null;
+      this.updateClassroom(room);
+    }
+    return jsonResponse(200, this.classroomSnapshot(member));
+  }
+
+  async handleClassroom(path, member, data) {
+    const { room, identity } = member;
+    const lesson = room.lesson;
+    if (!lesson || lesson.closing) return jsonResponse(410, { error: '課堂已結束。' });
+    if (path === '/class-breakout') return this.handleBreakout(member, data);
+    if (member.mediaRoom !== lesson.mainMedia && path !== '/class-end') {
+      return jsonResponse(409, { error: '請回主教室使用這項功能。' });
+    }
+    if (path === '/class-chat') {
+      const text = typeof data.text === 'string' ? data.text.trim() : '';
+      if (!text || text.length > 500) return jsonResponse(400, { error: '請輸入 1 到 500 字的留言。' });
+      const previous = lesson.messages.find(message => message.id === data.id);
+      if (previous) return jsonResponse(200, {});
+      if (typeof data.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(data.id)) {
+        return jsonResponse(400, { error: '無效的留言。' });
+      }
+      const now = Date.now();
+      if (now - (identity.lastChat ?? 0) < 400) return jsonResponse(429, { error: '請稍候再送出留言。' });
+      identity.lastChat = now;
+      const message = { id: data.id, name: identity.name, teacher: identity.teacher, text, at: new Date(now).toISOString() };
+      appendChat(this.sql, room.id, message);
+      lesson.messages.push(message);
+      if (lesson.messages.length > CHAT_LIMIT) lesson.messages.shift();
+      for (const recipient of room.members) {
+        const queued = recipient.events.filter(event => event.type === 'class-chat');
+        if (queued.length >= CHAT_LIMIT) recipient.events.splice(recipient.events.indexOf(queued[0]), 1);
+        this.send(recipient, { type: 'class-chat', message });
+      }
+      return jsonResponse(200, {});
+    }
+    if (path === '/class-vote') {
+      if (identity.teacher) return jsonResponse(403, { error: '只有學生可以投票。' });
+      const poll = lesson.poll;
+      if (!poll || data.poll !== poll.id) return jsonResponse(409, { error: '這份調查已更新。' });
+      if (poll.votes.has(identity)) return jsonResponse(200, this.classroomSnapshot(member));
+      if (!poll.open) return jsonResponse(409, { error: '調查已結束。' });
+      if (!Number.isInteger(data.choice) || data.choice < 0 || data.choice >= poll.options.length) {
+        return jsonResponse(400, { error: '請選擇一個投票選項。' });
+      }
+      poll.votes.set(identity, data.choice);
+      poll.counts[data.choice]++;
+      lesson.version++;
+      const teacher = [...room.members].find(person => person.identity.teacher);
+      if (teacher) this.updateClassroom(room, [teacher]);
+      return jsonResponse(200, this.classroomSnapshot(member));
+    }
+    if (path === '/class-poll' && data.activity === 'word-cloud') {
+      return this.handleWordCloud(member, data);
+    }
+    if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以操作。' });
+    if (path === '/class-end') {
+      await this.endClass(room);
+      return jsonResponse(200, { title: lesson.title });
+    }
+    if (data.action === 'publish') {
+      if (lesson.poll?.open) return jsonResponse(409, { error: '請先結束目前的調查。' });
+      const question = typeof data.question === 'string' ? data.question.trim() : '';
+      const options = Array.isArray(data.options) ? data.options.map(text =>
+        typeof text === 'string' ? text.trim() : '') : [];
+      if (!question || question.length > 240 || options.length < 2 || options.length > 6 ||
+          options.some(text => !text || text.length > 80) || new Set(options).size !== options.length) {
+        return jsonResponse(400, { error: '請輸入題目與 2 到 6 個不同的選項，每個選項最多 80 字。' });
+      }
+      lesson.poll = { id: crypto.randomUUID(), question, options, open: true, counts: options.map(() => 0), votes: new Map() };
+    } else if (data.action === 'close' && lesson.poll?.open && data.poll === lesson.poll.id) {
+      lesson.poll.open = false;
+    } else {
+      return jsonResponse(409, { error: '目前沒有可結束的調查。' });
+    }
+    lesson.version++;
+    this.updateClassroom(room);
+    return jsonResponse(200, this.classroomSnapshot(member));
+  }
+
+  async handleGroup(path, member, data) {
+    const room = member.mediaRoom ?? member.room;
+    const id = member.mediaId ?? member.id;
+    const epoch = member.mediaEpoch;
+    const current = () => this.members.get(member.token) === member && member.mediaEpoch === epoch;
+    if (epoch !== undefined && data.mediaEpoch !== epoch) {
+      return jsonResponse(409, { error: '已切換教室，請重新連線。' });
+    }
+    if (path === '/media-state' && data.action === 'hand') {
+      if (!member.identity || typeof data.raised !== 'boolean') return jsonResponse(400, { error: '無效的舉手操作。' });
+      let target = member;
+      if (data.target !== undefined) {
+        if (data.raised || room.host !== id || !member.identity.teacher) {
+          return jsonResponse(403, { error: '只有在場的開課教師可以替其他人放下手。' });
+        }
+        target = [...room.members].find(person => person.mediaId === data.target);
+        if (!target) return jsonResponse(404, { error: '這位參與者已離開。' });
+      }
+      target.handRaisedAt = data.raised ? target.handRaisedAt ?? Date.now() : null;
+      this.publishRoster(room);
+      return jsonResponse(200, {});
+    }
+    if (path === '/media-state' && data.action === 'reaction') {
+      if (!member.identity || !reactions.has(data.reaction)) return jsonResponse(400, { error: '無效的表情。' });
+      const now = Date.now();
+      if (now - (member.identity.lastReaction ?? 0) < 1000) return jsonResponse(429, { error: '請稍候再送出表情。' });
+      member.identity.lastReaction = now;
+      for (const recipient of room.members) {
+        if (!recipient.active) continue;
+        recipient.events = recipient.events.filter(event =>
+          event.type !== 'reaction' || (event.peer !== id && now - event.at < 3000));
+        this.send(recipient, {
+          type: 'reaction', peer: id, name: member.name, reaction: data.reaction,
+          mediaEpoch: recipient.mediaEpoch, at: now,
+        });
+      }
+      return jsonResponse(200, {});
+    }
+    if (path === '/media-state') {
+      if (member.moderated && data.mic === true && data.micIntent === true && !member.moderating) {
+        member.moderated = false;
+      }
+      member.mic = data.mic === true && !member.moderated && !member.moderating;
+      member.camera = data.camera === true;
+      member.sharing = member.camera && data.sharing === true;
+      this.publishRoster(room);
+      return jsonResponse(200, {});
+    }
+    if (path === '/moderate') {
+      if (room.host !== id) return jsonResponse(403, { error: '只有主持人可以靜音其他參與者。' });
+      const target = [...room.members].find(other => (other.mediaId ?? other.id) === data.target && other !== member);
+      if (!target) return jsonResponse(404, { error: '這位參與者已離開。' });
+      if (target.mic && !target.moderating) {
+        target.moderated = true;
+        target.mic = false;
+        this.send(target, { type: 'moderator-muted', mediaEpoch: target.mediaEpoch });
+        this.publishRoster(room);
+      }
+      return jsonResponse(200, {});
+    }
+    if (path === '/media' && data.kind === 'unsubscribe') {
+      member.sfuSubscribe = null;
+      return jsonResponse(200, {});
+    }
+    if (path === '/media' && data.kind === 'subscribe-answer') {
+      if (typeof data.sessionId !== 'string' || !data.sessionId ||
+          data.answer?.type !== 'answer' || typeof data.answer.sdp !== 'string') {
+        return jsonResponse(400, { error: '無效的訂閱回應。' });
+      }
+      if (member.sfuSubscribe?.sessionId !== data.sessionId) {
+        return jsonResponse(409, { error: '訂閱已更新，請重試。' });
+      }
+      try {
+        await this.rt.renegotiateRealtimeSession(this.env, data.sessionId, data.answer);
+        if (!current()) return jsonResponse(409, { error: '參與者已離開房間。' });
+        return jsonResponse(200, { ok: true });
+      } catch {
+        return jsonResponse(502, { error: '暫時無法完成影音訂閱協商。' });
+      }
+    }
+    if (path === '/media' && data.kind === 'publish') {
+      if (data.offer?.type !== 'offer' || typeof data.offer.sdp !== 'string') {
+        return jsonResponse(400, { error: '無效的多人影音發布請求。' });
+      }
+      const audioMid = typeof data.mids?.audio === 'string' && data.mids.audio ? data.mids.audio : '0';
+      const videoMid = typeof data.mids?.video === 'string' && data.mids.video ? data.mids.video : '1';
+      const audioTrack = `${id}-audio`;
+      const videoTrack = `${id}-video`;
+      try {
+        const oldPub = member.sfuPublish;
+        const sessionId = await this.rt.createRealtimeSession(this.env);
+        const result = await this.rt.publishRealtimeTracks(this.env, sessionId, data.offer, [
+          { location: 'local', mid: audioMid, trackName: audioTrack },
+          { location: 'local', mid: videoMid, trackName: videoTrack },
+        ]);
+        if (!current()) {
+          this.rt.closeRealtimeTracks(this.env, sessionId, [audioMid, videoMid], true).catch(() => {});
+          return jsonResponse(409, { error: '參與者已離開房間。' });
+        }
+        if (oldPub?.sessionId && oldPub.sessionId !== sessionId) {
+          this.rt.closeRealtimeTracks(this.env, oldPub.sessionId, [oldPub.audioMid, oldPub.videoMid], true).catch(() => {});
+        }
+        member.sfuPublish = { sessionId, audioTrack, videoTrack, audioMid, videoMid };
+        this.publishRoster(room);
+        return jsonResponse(200, { answer: result.sessionDescription, sessionId });
+      } catch {
+        return jsonResponse(502, { error: '暫時無法接通 Cloudflare Realtime 影音伺服器。' });
+      }
+    }
+    if (path === '/media' && data.kind === 'subscribe') {
+      const peerById = new Map(
+        [...room.members]
+          .filter(other => other !== member && other.sfuPublish?.sessionId)
+          .map(other => [other.mediaId ?? other.id, other]),
+      );
+      const selected = list => Array.isArray(list)
+        ? [...new Set(list.filter(value => peerById.has(value)))].slice(0, TRACK_LIMIT)
+        : [];
+      const audioPeers = selected(data.audio);
+      const videoPeers = selected(data.video);
+      const remoteTracks = [];
+      const metaByTrackName = new Map();
+      for (const peerId of audioPeers) {
+        const pub = peerById.get(peerId).sfuPublish;
+        remoteTracks.push({ location: 'remote', sessionId: pub.sessionId, trackName: pub.audioTrack });
+        metaByTrackName.set(pub.audioTrack, { peer: peerId, kind: 'audio' });
+      }
+      for (const peerId of videoPeers) {
+        const pub = peerById.get(peerId).sfuPublish;
+        remoteTracks.push({ location: 'remote', sessionId: pub.sessionId, trackName: pub.videoTrack });
+        metaByTrackName.set(pub.videoTrack, { peer: peerId, kind: 'video' });
+      }
+      if (!remoteTracks.length) {
+        member.sfuSubscribe = null;
+        return jsonResponse(200, { empty: true });
+      }
+      try {
+        const sessionId = await this.rt.createRealtimeSession(this.env);
+        const result = await this.rt.subscribeRealtimeTracks(this.env, sessionId, remoteTracks);
+        if (!current()) return jsonResponse(409, { error: '參與者已離開房間。' });
+        const trackMap = {};
+        for (const track of result.tracks ?? []) {
+          const meta = metaByTrackName.get(track.trackName);
+          if (meta && track.mid != null) trackMap[String(track.mid)] = meta;
+        }
+        member.sfuSubscribe = { sessionId };
+        return jsonResponse(200, {
+          sessionId,
+          offer: result.sessionDescription,
+          trackMap,
+          requiresImmediateRenegotiation: Boolean(result.requiresImmediateRenegotiation),
+        });
+      } catch {
+        return jsonResponse(502, { error: '暫時無法訂閱 Cloudflare Realtime 影音。' });
+      }
+    }
+    return jsonResponse(400, { error: '無效的多人影音請求。' });
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const fixed = url.pathname === fixedPrefix || url.pathname.startsWith(fixedPrefix + '/');
+    const path = fixed ? url.pathname.slice(fixedPrefix.length) || '/' : url.pathname;
+
+    if (request.method === 'GET' && fixed && path === '/fixed-class') {
+      return jsonResponse(200, this.fixedClass && !this.fixedClass.lesson.closing
+        ? { room: this.fixedClass.id, title: this.fixedClass.lesson.title } : {});
+    }
+    if (request.method === 'GET' && path === '/capabilities') {
+      const enabled = this.rt.realtimeEnabled(this.env);
+      return jsonResponse(200, { group: enabled, classroom: enabled, classroomPoll: enabled });
+    }
+    if (request.method !== 'POST' || ![
+      '/enter', '/events', '/signal', '/leave', '/media', '/media-state', '/moderate',
+      '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout',
+    ].includes(path)) {
+      return jsonResponse(404, { error: '找不到頁面。' });
+    }
+
+    let raw;
+    try {
+      raw = await request.text();
+    } catch {
+      return jsonResponse(400, { error: '格式有誤。' });
+    }
+    if (raw.length > 65536) return jsonResponse(413, { error: '資料過大。' });
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return jsonResponse(400, { error: '格式有誤。' });
+    }
+    if (!data || typeof data !== 'object') return jsonResponse(400, { error: '格式有誤。' });
+
+    if (!fixed && ['/enter', '/class-info', '/class-chat-export'].includes(path)) {
+      if (this.env.MEETING_TEST_KEY && data.key !== this.env.MEETING_TEST_KEY) {
+        return jsonResponse(403, { error: '請使用完整的測試邀請連結。' });
+      }
+    }
+    if (path === '/class-info') {
+      const lesson = this.rooms.get(data.room)?.lesson;
+      if (fixed && lesson && !lesson.fixed) return jsonResponse(404, { error: '這間教室目前無法加入。' });
+      const ended = !lesson && (this.endedClasses.get(data.room) ?? chatArchiveInfo(this.sql, data.room)?.title);
+      return jsonResponse(200, lesson ? { title: lesson.title, ended: false }
+        : ended ? { title: ended, ended: true } : {});
+    }
+    if (path === '/class-chat-export') {
+      const archive = await exportChat(this.sql, data.room, data.resume);
+      return archive ? jsonResponse(200, archive) : jsonResponse(403, { error: '只有開課教師可以下載留言。' });
+    }
+    if (path === '/enter') {
+      let fixedTeacher = false;
+      if (fixed) {
+        if (data.fixedTeacher === true) {
+          const saved = this.fixedClass?.lesson.identities.get(data.resume);
+          const resumeTeacher = saved?.teacher && data.room === this.fixedClass.id && !this.fixedClass.lesson.closing;
+          const validCode = Boolean(this.env.MEETING_FIXED_TEACHER_CODE) &&
+            await timingSafeEqualStrings(this.env.MEETING_FIXED_TEACHER_CODE, data.teacherCode);
+          if (!resumeTeacher && !validCode) return jsonResponse(403, { error: '請輸入正確的教師開課密碼。' });
+          if (this.fixedClassOpening || this.fixedClass?.lesson.closing) {
+            return jsonResponse(409, { error: '教室正在切換，請稍候再試。' });
+          }
+          if (this.fixedClass) {
+            data.room = this.fixedClass.id;
+            data.resume = this.fixedClass.lesson.fixedResume;
+          } else {
+            data.room = null;
+            data.mode = 'classroom';
+          }
+          fixedTeacher = true;
+        } else {
+          if (!this.fixedClass || this.fixedClass.lesson.closing || data.room !== this.fixedClass.id) {
+            return jsonResponse(410, { error: '老師還沒開始上課，或這堂課已結束。' });
+          }
+          if (this.fixedClass.lesson.identities.get(data.resume)?.teacher) delete data.resume;
+        }
+      }
+      if (this.endedClasses.has(data.room)) return jsonResponse(410, { error: '課堂已結束。' });
+      const name = typeof data.name === 'string' ? data.name.trim() : '';
+      if (!name || name.length > 32) return jsonResponse(400, { error: '請輸入 1 到 32 字的名稱。' });
+      if (data.room === null && this.rooms.size + this.creatingClasses >= 32) {
+        return jsonResponse(503, { error: '目前測試房間已達上限。' });
+      }
+      const creatingClass = data.room === null && data.mode === 'classroom';
+      const title = typeof data.title === 'string' ? data.title.trim() : '';
+      if (creatingClass && (!title || title.length > 80)) {
+        return jsonResponse(400, { error: '請輸入 1 到 80 字的課名。' });
+      }
+      const mode = creatingClass || data.mode === 'group' ? 'group' : 'direct';
+      if (data.room === null && mode === 'group' && !this.rt.realtimeEnabled(this.env)) {
+        return jsonResponse(503, { error: '此站尚未設定 Cloudflare Realtime 影音服務。' });
+      }
+      const room = data.room === null
+        ? { id: randomBase64Url(12), members: new Set(), pair: null, mode, active: [] }
+        : this.rooms.get(data.room);
+      if (!room) {
+        if (chatArchiveInfo(this.sql, data.room)) return jsonResponse(410, { error: '課堂已結束。' });
+        return jsonResponse(404, { error: '房間已關閉，請向邀請者索取新連結。' });
+      }
+      let resume;
+      if (creatingClass) {
+        resume = randomBase64Url(24);
+        this.creatingClasses++;
+        if (fixedTeacher) this.fixedClassOpening = true;
+        try {
+          await createChatArchive(this.sql, room.id, title, resume);
+        } finally {
+          this.creatingClasses--;
+          if (fixedTeacher) this.fixedClassOpening = false;
+        }
+        room.lesson = {
+          title, identities: new Map(), version: 0, poll: null, messages: [], ended: false, closing: false,
+        };
+        room.lesson.mainMedia = this.createClassroomMedia(room.id);
+        room.lesson.timeout = setTimeout(() => void this.endClass(room), CLASS_TTL);
+        room.lesson.timeout?.unref?.();
+        if (fixedTeacher) {
+          room.lesson.fixed = true;
+          room.lesson.fixedResume = resume;
+          this.fixedClass = room;
+        }
+      }
+      const capacity = room.mode === 'group' ? GROUP_CAPACITY : 2;
+      if (room.lesson?.closing) return jsonResponse(410, { error: '課堂已結束。' });
+      const saved = room.lesson?.identities.get(data.resume);
+      if (!saved?.connection && room.members.size >= capacity) {
+        return jsonResponse(409, { error: '這個房間已滿。' });
+      }
+      const previousConnection = saved?.connection;
+      if (previousConnection) this.remove(previousConnection);
+      const token = randomBase64Url(24);
+      const id = crypto.randomUUID();
+      const member = {
+        room, token, id, name, events: [], active: false, poll: null,
+        mic: false, camera: false, sharing: false, sfuPublish: null, sfuSubscribe: null,
+      };
+      if (room.lesson) {
+        resume ??= saved ? data.resume : randomBase64Url(24);
+        const identity = saved ?? { teacher: creatingClass, name, connection: null };
+        identity.connection = member;
+        room.lesson.identities.set(resume, identity);
+        member.identity = identity;
+        member.name = identity.name;
+      } else {
+        room.host ??= id;
+      }
+      this.renew(member);
+      this.members.set(token, member);
+      this.rooms.set(room.id, room);
+      room.members.add(member);
+      if (room.lesson) {
+        const round = room.lesson.breakout;
+        if (round && !member.identity.teacher) this.assignBreakout(round, member.identity);
+        this.moveClassroomMedia(member, this.breakoutGroup(member) ?? room.lesson.mainMedia);
+        this.publishBreakouts(room, member);
+      } else {
+        this.publishRoster(room);
+      }
+      const rtc = await this.rt.generateIceServers(this.env);
+      return jsonResponse(200, {
+        room: room.id, token, id, mode: room.mode, capacity, rtc, resume,
+        name: member.name,
+        classroom: room.lesson ? {
+          ...this.classroomSnapshot(member),
+          messages: room.lesson.messages,
+          archive: member.identity.teacher,
+          breakout: this.breakoutSnapshot(member),
+        } : undefined,
+      });
+    }
+
+    const member = this.members.get(data.token);
+    if (!member || (fixed && !member.room.lesson?.fixed)) {
+      return jsonResponse(path === '/leave' ? 200 : 404, { error: '房間連線已失效。' });
+    }
+    if (path === '/events') return this.poll(member, request.signal);
+    if (path === '/leave') {
+      this.remove(member);
+      return jsonResponse(200, {});
+    }
+    if (path.startsWith('/class-')) return this.handleClassroom(path, member, data);
+    if (member.room.mode === 'group') return this.handleGroup(path, member, data);
+
+    const other = [...member.room.members].find(peer => peer !== member);
+    if (!member.room.pair || data.pair !== member.room.pair || !other?.active) {
+      return jsonResponse(409, { error: '通話對象已離開。' });
+    }
+    const signal = data.signal;
+    if (!signal || !['offer', 'answer', 'candidate'].includes(signal.type)) {
+      return jsonResponse(400, { error: '無效的通話訊號。' });
+    }
+    if (other.events.length >= 128) return jsonResponse(429, { error: '待收訊號過多，請重新加入。' });
+    this.send(other, { type: 'signal', pair: data.pair, signal });
+    return jsonResponse(200, {});
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "online-classroom",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CLASSROOM",
+        "class_name": "ClassroomHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ClassroomHub"]
+    }
+  ],
+  "vars": {
+    "CLASSROOM_DEFAULT_THEME": "light"
+  }
+  // 請透過 `npx wrangler secret put <名稱>` 設定以下機密環境變數：
+  // - MEETING_FIXED_TEACHER_CODE : 教師開課密碼（/ntputec/teacher 使用）
+  // - CF_REALTIME_APP_ID         : Cloudflare Realtime SFU 的 App ID
+  // - CF_REALTIME_APP_SECRET     : Cloudflare Realtime SFU 的 App Secret
+  // 選配（強烈建議，可解決校園／行動網路防火牆擋 UDP）：
+  // - CF_TURN_KEY_ID             : Cloudflare Realtime TURN Key ID
+  // - CF_TURN_API_TOKEN          : Cloudflare Realtime TURN API Token
+  // 選配（若仍經由原本 Sites 閘道轉送且想限制上游存取）：
+  // - CLASSROOM_ORIGIN_RELAY_KEY : 與 Sites 閘道 PREVIEW_CLASSROOM_RELAY_KEY 相同的 64 位十六進位密鑰
+  // - MEETING_TEST_KEY           : 開放根路徑測試時使用的金鑰
+}

@@ -1,0 +1,9 @@
+# 本機執行 `npx wrangler dev` 時可複製此檔為 `.dev.vars` 並填入實際值
+MEETING_FIXED_TEACHER_CODE=replace-with-your-teacher-code
+CF_REALTIME_APP_ID=replace-with-cloudflare-realtime-app-id
+CF_REALTIME_APP_SECRET=replace-with-cloudflare-realtime-app-secret
+# 選配：Cloudflare Realtime TURN（強烈建議，提升校園與行動網路連線率）
+# CF_TURN_KEY_ID=replace-with-turn-key-id
+# CF_TURN_API_TOKEN=replace-with-turn-api-token
+# 選配：若需由原本 Sites 閘道轉送並驗證金鑰
+# CLASSROOM_ORIGIN_RELAY_KEY=64-char-hex-key

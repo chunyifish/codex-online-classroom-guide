@@ -1,0 +1,70 @@
+# Cloudflare 雲端教室部署
+
+這份指南用於在另一台電腦上建立一間獨立的教室。部署後，Workers 提供師生介面，SQLite Durable Objects 管理課堂和留言，Cloudflare Realtime SFU／TURN 處理多人影音。教室由 Cloudflare 提供服務，部署用電腦關機後仍可使用。
+
+## 1. 下載及測試
+
+安裝 Git 和 Node.js 24 LTS，開啟終端機並執行下列指令。Windows PowerShell 若無法執行 `npm.ps1`，將指令中的 `npm` 改用 `npm.cmd`。
+
+```sh
+git clone https://github.com/chunyifish/codex-online-classroom-guide.git
+cd codex-online-classroom-guide
+node --version
+npm --prefix cloud ci
+npm --prefix cloud test
+```
+
+兩項測試都應通過。測試涵蓋師生權限、課堂互動和入口改寫，影音服務與儲存層採測試替身。部署時會從根目錄的 `public/` 同步共用前端，並保留雲端版專用的 `cloud/public/group.js`。
+
+## 2. 準備自己的 Cloudflare 帳號
+
+1. 從 Cloudflare 管理介面的 **Workers & Pages** 設定帳號的 `workers.dev` 子網域。在同一個帳號內另建教室時，先將 [wrangler.jsonc](../cloud/wrangler.jsonc) 的 `name` 改成尚未使用的 Worker 名稱。正式網址由 Worker 名稱與帳號子網域組成。 [Cloudflare 的 workers.dev 說明](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
+2. 從 **Realtime → Serverless SFU** 建立 App，保存 App ID 和 API Token。如果介面要求先開通計費，依帳號畫面完成。 [Realtime SFU 說明](https://developers.cloudflare.com/realtime/sfu/) · [Realtime 定價](https://developers.cloudflare.com/realtime/pricing/)
+3. 若需 TURN 中繼，從 **Realtime → TURN Server** 建立 Key，保存 Key ID 和 API Token。 [TURN 說明](https://developers.cloudflare.com/realtime/turn/)
+4. 準備教師開課密碼。部署可使用 Wrangler 瀏覽器登入。若 OAuth 回呼逾時，可使用 **Edit Cloudflare Workers** 範本建立限目標帳號的 API Token，並從帳號頁取得 Account ID。 [Wrangler 驗證說明](https://developers.cloudflare.com/workers/wrangler/commands/general/)
+
+Cloudflare 文件查閱日期為 2026-12-01。試教前可核對帳號適用的 Workers、Durable Objects 和 Realtime 用量限制。 [Workers 定價](https://developers.cloudflare.com/workers/platform/pricing/) · [Durable Objects 定價](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+
+## 3. 部署雲端教室
+
+### Windows 互動式腳本
+
+從儲存庫根目錄執行 [部署腳本](../cloud/scripts/setup-and-deploy.ps1)，依提示登入或輸入部署權杖、教師開課密碼及 Realtime 憑證。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "cloud/scripts/setup-and-deploy.ps1"
+```
+
+### 手動部署
+
+在 Windows、macOS 或 Linux 可使用下列步驟。若終端機已設定 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`，可以略過 `wrangler login`。Windows PowerShell 若擋住指令檔，可使用 `npx.cmd`、`npm.cmd`。
+
+```sh
+cd cloud
+npx wrangler login
+npx wrangler whoami
+npm run deploy
+npx wrangler secret put MEETING_FIXED_TEACHER_CODE
+npx wrangler secret put CF_REALTIME_APP_ID
+npx wrangler secret put CF_REALTIME_APP_SECRET
+```
+
+`secret put` 會提示輸入值。教師密碼、SFU App ID、SFU API Token 依上方順序設定。有啟用 TURN 再設定兩個值。
+
+```sh
+npx wrangler secret put CF_TURN_KEY_ID
+npx wrangler secret put CF_TURN_API_TOKEN
+```
+
+正式機密存放在 Cloudflare 的 Worker Secrets。本機開發若需憑證，可複製 [`.dev.vars.example`](../cloud/.dev.vars.example) 為 `.dev.vars`，再填入測試帳號的值。GitHub 只需保留範例檔。 [Cloudflare 的機密設定說明](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+## 4. 驗收新教室
+
+使用 Wrangler 輸出的網址，例如 `https://<worker-name>.<account-subdomain>.workers.dev`。
+
+1. 以學生身分開啟 `/ntputec`，確認明亮介面載入，未開課時顯示等候。可另查 `/ntputec/fixed-class`，確認回傳 HTTP 200，未開課時內容為 `{}`。
+2. 從 `/ntputec/teacher` 輸入自己設定的密碼開課。從教師頁複製學生入口，確認網址指向這次部署，再用另一個瀏覽器工作階段入班。
+3. 用教師電腦與行動網路手機實測雙向相機和聲音、教材分享、聊天室、投票與文字雲。分組至少需要兩位學生。再確認教師可召回全班、結束課堂及匯出留言。
+4. 首次開啟子網域若遇到 TLS 憑證錯誤，可稍候重試，並在 **Workers & Pages → Settings → Domains & Routes** 確認 `workers.dev` 已啟用。
+
+兩個公開入口與課堂查詢已在原始部署通過 HTTP 檢查。跨網路實機影音與容量須在各自部署的環境驗收。

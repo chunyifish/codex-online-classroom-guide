@@ -1,0 +1,97 @@
+import { timingSafeEqualStrings } from './chat-store.js';
+export { ClassroomHub } from './classroom-hub.js';
+
+const fixedPrefix = '/ntputec';
+const previewPrefix = '/tec';
+const staticFiles = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/group.js', ['group.js', 'text/javascript; charset=utf-8']],
+  ['/classroom.js', ['classroom.js', 'text/javascript; charset=utf-8']],
+  ['/breakout.js', ['breakout.js', 'text/javascript; charset=utf-8']],
+  ['/lesson-recording.js', ['lesson-recording.js', 'text/javascript; charset=utf-8']],
+  ['/download.js', ['download.js', 'text/javascript; charset=utf-8']],
+  ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+]);
+
+function hasPrefix(pathname, prefix) {
+  return pathname === prefix || pathname.startsWith(prefix + '/');
+}
+
+function securityHeaders(contentType) {
+  return {
+    'Content-Type': contentType,
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+  };
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const isPreview = hasPrefix(url.pathname, previewPrefix);
+    const isFixed = isPreview || hasPrefix(url.pathname, fixedPrefix);
+    const routePrefix = isPreview ? previewPrefix : isFixed ? fixedPrefix : '';
+    const localPath = isFixed ? url.pathname.slice(routePrefix.length) || '/' : url.pathname;
+    const normalizedPath = isFixed && localPath === '/teacher' ? '/' : localPath;
+
+    // 選配：若設定 CLASSROOM_ORIGIN_RELAY_KEY，僅允許附帶相同 Bearer 金鑰的上游閘道存取（例如原本 Sites 轉送）。
+    if (env.CLASSROOM_ORIGIN_RELAY_KEY) {
+      const auth = request.headers.get('Authorization') ?? '';
+      const valid = await timingSafeEqualStrings(auth, 'Bearer ' + env.CLASSROOM_ORIGIN_RELAY_KEY);
+      if (!valid) {
+        return new Response(null, { status: 401, headers: { 'Cache-Control': 'no-store' } });
+      }
+    }
+
+    const file = staticFiles.get(normalizedPath);
+    if (request.method === 'GET' && file) {
+      const [filename, contentType] = file;
+      const assetUrl = new URL('/' + filename, url.origin);
+      const assetResponse = await env.ASSETS.fetch(new Request(assetUrl, { method: 'GET' }));
+      if (!assetResponse.ok) {
+        return new Response('找不到靜態檔案。', { status: 404, headers: securityHeaders('text/plain; charset=utf-8') });
+      }
+      if (normalizedPath !== '/') {
+        return new Response(assetResponse.body, { status: 200, headers: securityHeaders(contentType) });
+      }
+      let html = await assetResponse.text();
+      const useLight = (env.CLASSROOM_DEFAULT_THEME ?? 'light') === 'light' && !url.searchParams.has('demo');
+      if (useLight) {
+        html = html.replace(/<html(?=\s|>)/i, '<html data-classroom-theme="light"');
+      }
+      if (isFixed) {
+        const assetBase = routePrefix;
+        html = html
+          .replace('href="/style.css"', `href="${assetBase}/style.css"`)
+          .replace('src="/app.js"', `src="${assetBase}/app.js"`);
+        if (localPath !== '/teacher') {
+          html = html
+            .replace('<form id="entry">', '<form id="entry" hidden>')
+            .replace('id="fixed-wait" class="activity-panel" hidden', 'id="fixed-wait" class="activity-panel"');
+        }
+      }
+      return new Response(html, { status: 200, headers: securityHeaders(contentType) });
+    }
+
+    if (request.method === 'POST') {
+      const origin = request.headers.get('Origin');
+      const allowedOrigin = env.MEETING_PUBLIC_ORIGIN || url.origin;
+      if (origin !== allowedOrigin) {
+        return new Response(JSON.stringify({ error: '請從會議網頁操作。' }), {
+          status: 403,
+          headers: securityHeaders('application/json; charset=utf-8'),
+        });
+      }
+    }
+
+    // 統一將 /tec/* 與 /ntputec/* 導向 Durable Object 的 /ntputec/* 路徑
+    const forwardUrl = new URL(request.url);
+    if (isPreview) {
+      forwardUrl.pathname = fixedPrefix + url.pathname.slice(previewPrefix.length);
+    }
+    const stub = env.CLASSROOM.get(env.CLASSROOM.idFromName('main'));
+    return stub.fetch(new Request(forwardUrl, request));
+  },
+};

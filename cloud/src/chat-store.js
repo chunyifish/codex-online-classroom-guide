@@ -1,0 +1,94 @@
+const roomPattern = /^[A-Za-z0-9_-]{16}$/;
+const resumePattern = /^[A-Za-z0-9_-]{32}$/;
+const encoder = new TextEncoder();
+
+export async function sha256Hex(value) {
+  const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(String(value)));
+  return [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function timingSafeEqualStrings(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string') return false;
+  const [a, b] = await Promise.all([sha256Hex(left), sha256Hex(right)]);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+export function ensureChatSchema(sql) {
+  sql.exec(`
+    CREATE TABLE IF NOT EXISTS chat_archives (
+      room TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      teacher_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      room TEXT NOT NULL,
+      name TEXT NOT NULL,
+      teacher INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_room_seq
+      ON chat_messages (room, seq);
+  `);
+}
+
+export async function createChatArchive(sql, room, title, teacherResume) {
+  const teacherHash = await sha256Hex(teacherResume);
+  sql.exec(
+    'INSERT INTO chat_archives (room, title, teacher_hash, created_at) VALUES (?, ?, ?, ?)',
+    room,
+    title,
+    teacherHash,
+    Date.now(),
+  );
+}
+
+export function chatArchiveInfo(sql, room) {
+  if (typeof room !== 'string' || !roomPattern.test(room)) return null;
+  const rows = sql.exec('SELECT title, teacher_hash FROM chat_archives WHERE room = ?', room).toArray();
+  if (!rows.length) return null;
+  return { title: rows[0].title, teacherHash: rows[0].teacher_hash };
+}
+
+export function appendChat(sql, room, message) {
+  sql.exec(
+    'INSERT OR IGNORE INTO chat_messages (id, room, name, teacher, text, at) VALUES (?, ?, ?, ?, ?, ?)',
+    message.id,
+    room,
+    message.name,
+    message.teacher ? 1 : 0,
+    message.text,
+    message.at,
+  );
+}
+
+export async function exportChat(sql, room, resume) {
+  if (typeof resume !== 'string' || !resumePattern.test(resume)) return null;
+  const archive = chatArchiveInfo(sql, room);
+  if (!archive) return null;
+  const candidateHash = await sha256Hex(resume);
+  let diff = archive.teacherHash.length ^ candidateHash.length;
+  for (let i = 0; i < Math.min(archive.teacherHash.length, candidateHash.length); i++) {
+    diff |= archive.teacherHash.charCodeAt(i) ^ candidateHash.charCodeAt(i);
+  }
+  if (diff !== 0) return null;
+  const rows = sql.exec(
+    'SELECT id, name, teacher, text, at FROM chat_messages WHERE room = ? ORDER BY seq ASC',
+    room,
+  ).toArray();
+  return {
+    title: archive.title,
+    messages: rows.map(row => ({
+      id: row.id,
+      name: row.name,
+      teacher: Boolean(row.teacher),
+      text: row.text,
+      at: row.at,
+    })),
+  };
+}
