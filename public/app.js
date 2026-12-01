@@ -52,6 +52,7 @@ let deviceGeneration = 0;
 let session;
 let connection;
 let classroomEntry = false;
+let showShareCamera = true;
 let fixedTimer;
 let copyConfirmationTimer;
 
@@ -315,6 +316,8 @@ function leave(message = '已離開會議。') {
   current.recording?.stop();
   view['record-lesson'].hidden = true;
   view['live-chat-export'].hidden = true;
+  showShareCamera = true;
+  if (view['toggle-share-camera']) view['toggle-share-camera'].hidden = true;
   current.events.abort();
   current.breakouts?.close();
   current.classroom?.close();
@@ -656,7 +659,13 @@ function updateControls() {
   view.local.hidden = Boolean(session?.classroom && !video);
   view['local-avatar'].hidden = !view.local.hidden;
   const shareCamera = view['local-share-camera'];
-  const cameraPreview = (session?.classroom && devices.share && devices.camera) || null;
+  const hasShareCamera = Boolean(session?.classroom && devices.share && devices.camera);
+  if (view['toggle-share-camera']) {
+    view['toggle-share-camera'].hidden = !hasShareCamera;
+    view['toggle-share-camera'].setAttribute('aria-pressed', String(showShareCamera));
+    view['toggle-share-camera'].textContent = showShareCamera ? '隱藏小鏡頭' : '顯示小鏡頭';
+  }
+  const cameraPreview = (hasShareCamera && showShareCamera) ? devices.camera : null;
   if ((shareCamera.srcObject?.getVideoTracks()[0] ?? null) !== cameraPreview) {
     shareCamera.srcObject = cameraPreview ? new MediaStream([cameraPreview]) : null;
   }
@@ -785,6 +794,12 @@ async function toggleDevice(key) {
 
 for (const [key, buttons] of Object.entries(deviceButtons)) {
   for (const button of buttons) button.addEventListener('click', () => toggleDevice(key));
+}
+if (view['toggle-share-camera']) {
+  view['toggle-share-camera'].addEventListener('click', () => {
+    showShareCamera = !showShareCamera;
+    updateControls();
+  });
 }
 view.leave.addEventListener('click', () => leave());
 view['record-lesson'].addEventListener('click', () => {

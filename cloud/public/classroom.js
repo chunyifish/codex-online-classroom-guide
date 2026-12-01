@@ -152,6 +152,7 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
   if (light) {
     brandHeader.classList.add('room-brand');
     roomHeading.prepend(brandHeader);
+    view['invite-box'].before(view['group-settings']);
     view['light-tools'].hidden = false;
     if (teacher) view['light-tools-menu'].prepend(view.leave);
     view['light-participants-toggle'].onclick = () => {
@@ -267,11 +268,11 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
     view.meeting.style.setProperty('--controls-height', controls.offsetHeight + 'px');
     if (!material || !bottom) return;
     const stageBounds = stage.getBoundingClientRect();
-    const top = stageBounds.top + window.scrollY;
+    const top = Math.max(0, stageBounds.top);
     const sideGallery = light && matchMedia('(min-width: 1000px)').matches;
     const stripHeight = sideGallery ? 0 : gallery.offsetHeight;
     const gap = stripHeight ? parseFloat(getComputedStyle(gallery).marginTop) : 0;
-    const shareHeight = Math.max(1, Math.floor(bottom - top - stripHeight - gap - 8)) + 'px';
+    const shareHeight = Math.max(180, Math.floor(bottom - top - stripHeight - gap - 6)) + 'px';
     (light ? view.meeting : stage).style.setProperty('--share-height', shareHeight);
     if (gallery.scrollWidth > gallery.clientWidth || (sideGallery && gallery.scrollHeight > gallery.clientHeight)) gallery.tabIndex = 0;
     else gallery.removeAttribute('tabindex');
@@ -592,6 +593,7 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
       }
       if (!active) gallery.removeAttribute('tabindex');
       fitShare();
+      if (active) requestAnimationFrame(fitShare);
     },
     close() {
       closed = true;
@@ -619,6 +621,7 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
       if (light) {
         brandHeader.classList.remove('room-brand');
         main.prepend(brandHeader);
+        view['group-panel'].prepend(view['group-settings']);
         view.copy.removeAttribute('aria-label');
         if (view['light-tools-menu'].matches(':popover-open')) view['light-tools-menu'].hidePopover();
         view['light-tools'].hidden = true;

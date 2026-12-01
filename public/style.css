@@ -115,7 +115,7 @@ button:disabled { cursor: wait; opacity: .55; }
 #lesson-title-field { display: grid; gap: .35rem; }
 #fixed-teacher-field { display: grid; gap: .35rem; }
 #join-lesson-title { color: #a2e8d0; font-weight: 700; margin: 0; overflow-wrap: anywhere; }
-.teaching-wide { width: min(1840px, 100% - 2rem); }
+.teaching-wide { width: min(1920px, 100% - 1rem); }
 .room-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .9rem; }
 .room-heading .connection-detail { margin: 0; }
 .room-heading .invite { margin: 0 0 0 auto; }
@@ -128,7 +128,7 @@ button:disabled { cursor: wait; opacity: .55; }
 }
 .room-controls nav, .class-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin: 0; }
 .room-controls button { padding-inline: .65rem; }
-.classroom-active { padding-bottom: calc(var(--controls-height, 6.5rem) + .75rem); }
+.classroom-active { padding-bottom: calc(var(--controls-height, 4rem) + .25rem); }
 .classroom-active .room-heading { margin-bottom: .65rem; }
 .classroom-active .room-controls {
   position: fixed; z-index: 2; inset: auto 0 0;
@@ -224,9 +224,10 @@ button:disabled { cursor: wait; opacity: .55; }
   height: 100%; width: 100%; max-height: none; aspect-ratio: auto;
 }
 #local-share-camera {
-  position: absolute; right: .75rem; bottom: .75rem;
-  width: clamp(5rem, 21%, 12rem); height: auto; aspect-ratio: 4 / 3;
-  object-fit: cover; border: 1px solid #577179; border-radius: .6rem; background: #131d23;
+  position: absolute; right: .55rem; bottom: .55rem;
+  width: clamp(4.5rem, 15%, 9.5rem); height: auto; aspect-ratio: 4 / 3;
+  object-fit: cover; border: 1px solid #577179; border-radius: .5rem; background: #131d23;
+  box-shadow: 0 4px 16px #0000004d;
 }
 .classroom-active.material-active #group-panel { display: flex; flex-direction: column; }
 .activity-panel { background: #1d2a31; border: 1px solid #34464d; border-radius: .9rem; padding: 1rem; overflow-wrap: anywhere; }
@@ -239,11 +240,11 @@ button:disabled { cursor: wait; opacity: .55; }
   min-width: 0;
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - var(--controls-height, 4.5rem) - 6.2rem);
+  height: calc(100dvh - var(--controls-height, 3.6rem) - 4.4rem);
   min-height: 22rem;
-  max-height: 46rem;
+  max-height: 52rem;
   position: sticky;
-  top: .5rem;
+  top: .35rem;
   overflow: hidden;
 }
 #chat-panel {
@@ -665,19 +666,19 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
 .classroom-light :is(.breakout-summary, #reaction-menu, #reaction-feedback) { background: var(--paper); border: 1px solid var(--line); }
 .classroom-light .draft-options { border-color: var(--line); }
 .classroom-light #cloud-panel .cloud-words li { color: var(--accent); background: var(--selected); }
-.classroom-light main.teaching-wide { padding-top: .45rem; padding-bottom: 0; }
+.classroom-light main.teaching-wide { padding-top: .25rem; padding-bottom: 0; }
 .classroom-light .classroom-active .room-heading {
-  margin: 0 0 .35rem;
-  padding: .25rem 0 .5rem;
-  gap: .25rem .7rem;
+  margin: 0 0 .3rem;
+  padding: .12rem 0 .32rem;
+  gap: .2rem .6rem;
   border-bottom: 1px solid var(--line);
 }
-.classroom-light .room-brand { margin: 0; padding-inline-end: .65rem; border: 0; border-inline-end: 1px solid var(--line); }
+.classroom-light .room-brand { margin: 0; padding-inline-end: .6rem; border: 0; border-inline-end: 1px solid var(--line); }
 .classroom-light .room-brand h1 { margin: 0; }
 .classroom-light .room-brand .classroom-brand { gap: .38rem; }
 .classroom-light .room-brand .classroom-brand img, .classroom-light .room-brand .brand-fallback::before {
-  width: 2rem;
-  height: 2rem;
+  width: 1.85rem;
+  height: 1.85rem;
 }
 .classroom-light .room-brand .classroom-brand-unit { font-size: .78rem; }
 .classroom-light .room-brand .classroom-brand-title {
@@ -688,10 +689,42 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.classroom-light .room-heading h2 { font-size: clamp(1rem, 1.75vw, 1.32rem); }
+.classroom-light .room-heading h2 { font-size: clamp(1rem, 1.65vw, 1.25rem); }
 .classroom-light .room-heading .connection-detail { font-size: .78rem; }
-.classroom-light .room-heading .invite { position: relative; }
-.classroom-light #copy { padding-inline: .55rem; font-size: .82rem; }
+.classroom-light .room-heading #group-settings {
+  position: relative;
+  margin: 0 0 0 auto;
+}
+.classroom-light .room-heading #group-settings summary {
+  padding: .24rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--paper);
+  font-size: .8rem;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.classroom-light .room-heading #group-settings[open] summary {
+  border-color: var(--accent);
+  background: var(--selected);
+  color: var(--accent);
+}
+.classroom-light .room-heading #group-settings .group-tools {
+  position: absolute;
+  top: calc(100% + .35rem);
+  right: 0;
+  z-index: 20;
+  margin: 0;
+  min-width: 17.5rem;
+  padding: .8rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 10px 28px #34274d24;
+}
+.classroom-light .room-heading .invite { position: relative; margin: 0; }
+.classroom-light #copy { min-height: 34px; padding: .22rem .6rem; font-size: .8rem; }
 .classroom-light #copy-confirmation:not(:empty) {
   z-index: 1;
   inset: calc(100% + .2rem) 0 auto auto;
@@ -702,14 +735,17 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
   font-size: .78rem;
   white-space: nowrap;
 }
-.classroom-light .classroom-active #group-settings { margin: .1rem 0 .25rem; }
-.classroom-light .classroom-active #group-settings summary { padding-block: .2rem; }
 .classroom-light .classroom-active .room-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  padding: .35rem .75rem max(.35rem, env(safe-area-inset-bottom));
   background: var(--paper);
   border-color: var(--line);
   box-shadow: 0 -.2rem 1rem #34274d0d;
+}
+.classroom-light .classroom-active .room-controls button {
+  min-height: 38px;
+  padding-block: .32rem;
 }
 .classroom-light .room-controls > nav { justify-content: flex-end; }
 .classroom-light .room-controls > .class-tools > .leave { margin-inline-start: auto; }
@@ -777,25 +813,45 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
   display: flex;
   order: -3;
   align-items: center;
-  justify-content: space-between;
+  gap: .3rem;
   background: var(--paper);
   border: 1px solid var(--line);
   border-bottom: 0;
-  border-radius: .8rem .8rem 0 0;
-  padding: .3rem .65rem;
-  font-size: .9rem;
+  border-radius: .7rem .7rem 0 0;
+  padding: .18rem .55rem;
+  font-size: .84rem;
 }
-.classroom-light :is(#full-material, #light-participants-toggle) { border-color: transparent; color: var(--accent); font-size: .85rem; }
-.classroom-light #light-participants-toggle { margin-inline-start: auto; }
+.classroom-light #light-share-heading > strong { margin-inline-end: auto; }
+.classroom-light :is(#full-material, #light-participants-toggle, #toggle-share-camera) {
+  min-height: 28px;
+  padding: .15rem .55rem;
+  border-color: transparent;
+  color: var(--accent);
+  font-size: .8rem;
+}
+.classroom-light #toggle-share-camera[aria-pressed="false"] {
+  background: var(--workspace);
+  color: var(--muted);
+}
 .classroom-light #share-stage {
   min-width: 0;
-  padding: .55rem;
+  padding: 0;
   border: 1px solid var(--line);
-  border-radius: 0 0 .8rem .8rem;
-  background: radial-gradient(circle, #d5cee4 1px, transparent 1.15px) 0 0 / 14px 14px, #f0edf7;
+  border-top: 0;
+  border-radius: 0 0 .7rem .7rem;
+  background: #141820;
+  overflow: hidden;
 }
-.classroom-light #share-stage .shared-content { margin-inline: auto; border-radius: .45rem; }
-.classroom-light #share-stage .shared-content:fullscreen { border-radius: 0; }
+.classroom-light #share-stage .shared-content {
+  width: 100%;
+  height: var(--share-height, 68dvh);
+  max-height: var(--share-height, 68dvh);
+  aspect-ratio: auto;
+  margin-inline: auto;
+  border-radius: 0;
+  background: #141820;
+}
+.classroom-light #share-stage .shared-content:fullscreen { height: 100%; max-height: none; border-radius: 0; }
 .classroom-light .material-active #group-videos {
   justify-content: start;
   background: var(--paper);
@@ -848,9 +904,9 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
 @media (min-width: 1000px) {
   .classroom-light .material-active #group-panel {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) clamp(8rem, 16vw, 13rem);
+    grid-template-columns: minmax(0, 1fr) clamp(7.25rem, 12.5vw, 10.5rem);
     grid-template-areas: 'settings settings' 'recovery recovery' 'heading people' 'stage people';
-    column-gap: .65rem;
+    column-gap: .5rem;
     align-items: start;
   }
   .classroom-light .material-active.gallery-collapsed #group-panel {
@@ -865,25 +921,28 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
     grid-area: people;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    max-height: calc(var(--share-height, 50dvh) + 2rem);
+    max-height: calc(var(--share-height, 68dvh) + 2.1rem);
     overflow: auto;
     margin: 0;
   }
   .classroom-light .material-active #group-videos:empty { display: none; }
-  .classroom-light .material-active #share-stage:not(:fullscreen) .shared-content:not(:fullscreen) {
-    width: min(100%, max(1px, calc((var(--share-height, 50dvh) - 1.1rem) * 16 / 9)));
-  }
 }
 
 @media (max-width: 999px) {
-  .classroom-light #share-stage .shared-content:not(:fullscreen) { max-height: none; }
+  .classroom-light #share-stage .shared-content:not(:fullscreen) {
+    height: auto;
+    max-height: var(--share-height, 62dvh);
+    aspect-ratio: 16 / 9;
+  }
 }
 
 @media (max-width: 780px) {
   .classroom-light .classroom-active .room-heading { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
   .classroom-light .room-heading .connection-detail { grid-column: 2 / -1; grid-row: 2; }
   .classroom-light .room-heading .invite { grid-column: 3; grid-row: 1; }
-  .classroom-light .room-heading .invite:has(input:not([hidden])) { grid-column: 1 / -1; grid-row: 3; margin: 0; }
+  .classroom-light .room-heading #group-settings { grid-column: 1 / -1; grid-row: 3; margin: 0; }
+  .classroom-light .room-heading #group-settings .group-tools { position: static; margin-top: .35rem; min-width: 0; }
+  .classroom-light .room-heading .invite:has(input:not([hidden])) { grid-column: 1 / -1; grid-row: 4; margin: 0; }
   .classroom-light .room-brand .classroom-brand-unit {
     position: absolute;
     width: 1px;

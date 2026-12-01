@@ -86,8 +86,8 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
       const count = tiles.length;
       const columns = Math.min(count, width >= 1000 && count >= 10 ? 4 : width >= 720 && count >= 5 ? 3 : 2);
       const gap = parseFloat(getComputedStyle(receiveGrid).columnGap) || 10;
-      const top = receiveGrid.getBoundingClientRect().top + window.scrollY;
-      const available = Math.max(72, controls.getBoundingClientRect().top - top - 10);
+      const top = Math.max(0, receiveGrid.getBoundingClientRect().top);
+      const available = Math.max(72, controls.getBoundingClientRect().top - top - 8);
       const rowsFor = height => Math.min(3, Math.max(1, Math.floor((height + gap) / (84 + gap))));
       const pagesNeeded = count > columns * rowsFor(available);
       const height = Math.max(72, available - (pagesNeeded ? 54 : 0));
@@ -99,8 +99,8 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
       galleryPage = Math.min(galleryPage, pages - 1);
       const start = galleryPage * size;
       nextVisible = new Set(tiles.slice(start, start + size).map(([peer]) => peer));
-      const rowWidth = count <= 2 && width >= 720 ? width * .84 : width;
-      const widthLimit = count === 1 ? 960 : count === 2 ? 768 : Infinity;
+      const rowWidth = count <= 2 && width >= 720 ? width * .96 : width;
+      const widthLimit = count === 1 ? 1280 : count === 2 ? 960 : Infinity;
       const tileWidth = Math.min(widthLimit, (rowWidth - gap * (columns - 1)) / columns,
         (height - gap * (rows - 1)) / rows * 1.6);
       receiveGrid.style.setProperty('--gallery-width', Math.max(1, Math.floor(tileWidth)) + 'px');
