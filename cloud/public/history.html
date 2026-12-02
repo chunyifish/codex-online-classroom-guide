@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-Hant-TW" class="classroom-light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>課堂紀錄｜線上同步教學平台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/history-page.js"></script>
+</head>
+<body>
+  <main class="history-page">
+    <header class="history-top">
+      <div>
+        <span class="classroom-brand-unit" id="classroom-brand-unit">同步教室</span>
+        <h1>課堂紀錄</h1>
+      </div>
+      <a class="control-button" id="back-to-teacher" href="/ntputec/teacher">回教師開課頁</a>
+    </header>
+    <div class="history-layout" id="history-layout">
+      <aside class="history-list" aria-labelledby="history-list-title">
+        <h2 id="history-list-title">歷次課堂</h2>
+        <label for="lesson-search">搜尋課名</label>
+        <input type="search" id="lesson-search" placeholder="輸入課名關鍵字" autocomplete="off">
+        <label for="lesson-date">開課日期</label>
+        <input type="date" id="lesson-date">
+        <p id="lesson-list-status" role="status">正在讀取課堂…</p>
+        <ul id="lessons"></ul>
+      </aside>
+      <section class="history-workspace" aria-label="課堂明細">
+        <button type="button" id="show-lesson-list">返回課堂清單</button>
+        <p id="lesson-status" role="status">正在讀取課堂清單…</p>
+        <article id="lesson-detail" hidden>
+          <header class="history-heading">
+            <div><h2 id="lesson-title"></h2><time id="lesson-time"></time></div>
+            <button type="button" id="export-lesson">下載完整 JSON</button>
+          </header>
+          <nav class="history-tabs" id="lesson-tabs" aria-label="紀錄類型">
+            <button type="button" data-tab="overview" aria-current="page">總覽</button>
+            <button type="button" data-tab="messages">留言</button>
+            <button type="button" data-tab="poll">投票</button>
+            <button type="button" data-tab="word-cloud">文字雲</button>
+            <button type="button" data-tab="breakout">分組討論</button>
+            <button type="button" data-tab="attachments">附件</button>
+          </nav>
+          <div id="lesson-content"></div>
+        </article>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

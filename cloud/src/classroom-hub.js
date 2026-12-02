@@ -1,11 +1,17 @@
 import {
   appendChat,
+  authorizedArchive,
   chatArchiveInfo,
   createChatArchive,
   ensureChatSchema,
   exportChat,
+  saveActivity,
   timingSafeEqualStrings,
 } from './chat-store.js';
+import {
+  attachmentIdPattern, attachmentKey, attachmentLimit, attachmentRetention, classroomAttachmentLimit,
+  getAttachment, publicAttachment, readAttachmentBytes, recognizeAttachment, uploadWindow,
+} from './chat-attachments.js';
 import * as defaultRealtime from './realtime.js';
 
 const fixedPrefix = '/ntputec';
@@ -59,6 +65,7 @@ export class ClassroomHub {
     this.fixedClass = undefined;
     this.fixedClassOpening = false;
     this.creatingClasses = 0;
+    this.attachmentUploads = new Set();
   }
 
   roster(room) {
@@ -195,6 +202,8 @@ export class ClassroomHub {
       survey: null,
       wordCloud: null,
       pinnedAnnouncement: pinnedAnnouncement ?? null,
+      attachmentsEnabled: Boolean(this.env.CHAT_ATTACHMENTS),
+      studentAttachments: Boolean(room.lesson.studentAttachments),
     };
     if (wordCloud) {
       const { id, question, open, words, submissions } = wordCloud;
@@ -213,6 +222,25 @@ export class ClassroomHub {
       member.events = member.events.filter(event => event.type !== 'classroom');
       this.send(member, this.classroomSnapshot(member));
     }
+  }
+
+  archivePoll(room) {
+    const { id, question, options, counts, open } = room.lesson.poll;
+    saveActivity(this.sql, room.id, 'poll', { id, question, options, counts, open });
+  }
+
+  archiveWordCloud(room) {
+    const { id, question, words, open } = room.lesson.wordCloud;
+    saveActivity(this.sql, room.id, 'word-cloud', { id, question, words: [...words.values()], open });
+  }
+
+  archiveBreakout(room) {
+    const { id, topic, groups, assignments, minutes, startedAt, deadline, endedAt } = room.lesson.breakout;
+    saveActivity(this.sql, room.id, 'breakout', {
+      id, topic, minutes, startedAt, deadline, endedAt,
+      groups: groups.map(group => ({ number: group.number, students: [...assignments]
+        .filter(([, assigned]) => assigned === group).map(([identity]) => identity.name) })),
+    });
   }
 
   createClassroomMedia(id, number = 0) {
@@ -299,6 +327,8 @@ export class ClassroomHub {
     const { lesson } = room;
     const round = lesson.breakout;
     if (!round) return;
+    round.endedAt = Date.now();
+    this.archiveBreakout(room);
     clearTimeout(round.timer);
     lesson.breakout = null;
     for (const member of room.members) this.moveClassroomMedia(member, lesson.mainMedia);
@@ -356,7 +386,7 @@ export class ClassroomHub {
         }
         requested.set(entry[0], entry[1]);
       }
-      const newRound = { id: crypto.randomUUID(), topic: text, assignments: new Map(), groups: [] };
+      const newRound = { id: crypto.randomUUID(), topic: text, minutes, startedAt: Date.now(), assignments: new Map(), groups: [] };
       for (let number = 1; number <= count; number++) {
         const group = this.createClassroomMedia(crypto.randomUUID(), number);
         group.messages = [];
@@ -394,12 +424,25 @@ export class ClassroomHub {
         return jsonResponse(400, { error: '請確認分組操作與輸入內容。' });
       }
     }
+    if (action === 'start' || action === 'extend' || action === 'wrap') this.archiveBreakout(room);
     this.publishBreakouts(room);
     return jsonResponse(200, {});
   }
 
   async endClass(room) {
     if (room.lesson.closing) return;
+    if (room.lesson.poll?.open) {
+      room.lesson.poll.open = false;
+      this.archivePoll(room);
+    }
+    if (room.lesson.wordCloud?.open) {
+      room.lesson.wordCloud.open = false;
+      this.archiveWordCloud(room);
+    }
+    if (room.lesson.breakout) {
+      room.lesson.breakout.endedAt = Date.now();
+      this.archiveBreakout(room);
+    }
     room.lesson.closing = true;
     room.lesson.ended = true;
     clearTimeout(room.lesson.timeout);
@@ -448,6 +491,7 @@ export class ClassroomHub {
         return jsonResponse(409, { error: '目前沒有可結束的文字雲。' });
       }
     }
+    this.archiveWordCloud(room);
     lesson.version++;
     if (data.action === 'submit') {
       lesson.cloudUpdate ??= setTimeout(() => {
@@ -462,7 +506,145 @@ export class ClassroomHub {
     return jsonResponse(200, this.classroomSnapshot(member));
   }
 
-  async handleClassroom(path, member, data) {
+  async scheduleAttachmentCleanup() {
+    const next = this.sql.exec('SELECT MIN(cleanup_at) AS next FROM chat_attachments').toArray()[0]?.next;
+    if (next == null) return;
+    const at = Math.max(next, Date.now() + 1000);
+    const scheduled = await this.ctx.storage.getAlarm();
+    if (scheduled == null || scheduled > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  async alarm() {
+    if (!this.env.CHAT_ATTACHMENTS) return;
+    const due = this.sql.exec('SELECT * FROM chat_attachments WHERE cleanup_at <= ? ORDER BY cleanup_at LIMIT 100', Date.now()).toArray();
+    for (const row of due) {
+      if (this.attachmentUploads.has(row.id)) {
+        this.sql.exec('UPDATE chat_attachments SET cleanup_at = ? WHERE id = ?', Date.now() + 60000, row.id);
+        continue;
+      }
+      this.attachmentUploads.add(row.id);
+      try {
+        await this.env.CHAT_ATTACHMENTS.delete(attachmentKey(row.room, row.id));
+        if (row.status === 'pending') {
+          this.sql.exec('DELETE FROM chat_attachments WHERE id = ? AND status = ?', row.id, 'pending');
+        } else {
+          this.sql.exec('UPDATE chat_attachments SET status = ?, cleanup_at = NULL WHERE id = ?',
+            row.status === 'removed' ? 'removed' : 'expired', row.id);
+        }
+      } finally {
+        this.attachmentUploads.delete(row.id);
+      }
+    }
+    await this.scheduleAttachmentCleanup();
+  }
+
+  async uploadAttachment(request, fixed) {
+    if (!this.env.CHAT_ATTACHMENTS) return jsonResponse(503, { error: '這個教室尚未開放附件。' });
+    const token = request.headers.get('X-Classroom-Token');
+    const member = this.members.get(token);
+    const lesson = member?.room.lesson;
+    if (!lesson || lesson.closing || (fixed && !lesson.fixed) || member.mediaRoom !== lesson.mainMedia) {
+      return jsonResponse(403, { error: '請在主教室上傳附件。' });
+    }
+    const { room, identity } = member;
+    if (!identity.teacher && !lesson.studentAttachments) return jsonResponse(403, { error: '教師尚未開放學生上傳附件。' });
+    let data;
+    try {
+      data = JSON.parse(decodeURIComponent(request.headers.get('X-Chat-Message') ?? ''));
+    } catch {
+      return jsonResponse(400, { error: '附件資料格式有誤。' });
+    }
+    if (typeof data?.id !== 'string' || !attachmentIdPattern.test(data.id)) return jsonResponse(400, { error: '無效的留言。' });
+    const { id, size } = data;
+    const filename = typeof data.filename === 'string' ? data.filename.trim() : '';
+    if (!filename || filename.length > 180 || /[\/\\\p{Cc}\p{Cf}]/u.test(filename)) {
+      return jsonResponse(400, { error: '請確認附件檔名。' });
+    }
+    if (!Number.isInteger(size) || size < 1 || size > attachmentLimit) return jsonResponse(413, { error: '附件必須介於 1 位元組與 10 MB。' });
+    if ((data.announcement || data.pin) && !identity.teacher) return jsonResponse(403, { error: '只有開課教師可以發送公告。' });
+    if (typeof data.text !== 'string' || data.text.trim().length > 500) return jsonResponse(400, { error: '留言最多 500 字。' });
+    const owner = identity.attachmentOwner ??= crypto.randomUUID();
+    const previous = getAttachment(this.sql, id);
+    if (previous && (previous.room !== room.id || previous.owner !== owner || previous.filename !== filename || previous.size !== size)) {
+      return jsonResponse(409, { error: '這筆附件已存在，請重新選擇檔案。' });
+    }
+    if (previous && previous.status !== 'pending') return jsonResponse(200, this.classroomSnapshot(member));
+    if (this.sql.exec('SELECT id FROM chat_messages WHERE id = ?', id).toArray().length) {
+      return jsonResponse(409, { error: '這筆留言已存在。' });
+    }
+    if (identity.attachmentUploading || this.attachmentUploads.size >= 3 || this.attachmentUploads.has(id)) {
+      return jsonResponse(429, { error: '附件正在上傳，請稍候再試。' });
+    }
+    identity.attachmentUploading = true;
+    this.attachmentUploads.add(id);
+    try {
+      const bytes = await readAttachmentBytes(request, size);
+      const mime = bytes && recognizeAttachment(filename, bytes);
+      if (!mime) return jsonResponse(415, { error: '請上傳支援的圖片、PDF 或 Office 文件，並確認檔案完整。' });
+      const now = Date.now();
+      const charge = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS total FROM chat_attachments WHERE room = ?', room.id).toArray()[0].total;
+      if (!previous && charge + size > classroomAttachmentLimit) return jsonResponse(413, { error: '這堂課的附件已達 200 MB 上限。' });
+      if (!previous) {
+        this.sql.exec(`INSERT INTO chat_attachments (id, room, owner, filename, mime, size, status, expires_at, cleanup_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`, id, room.id, owner, filename, mime, size, now + attachmentRetention, now + uploadWindow);
+      } else if (mime !== previous.mime) {
+        return jsonResponse(415, { error: '重試時請選擇原先的檔案。' });
+      }
+      await this.scheduleAttachmentCleanup();
+      const stored = await this.env.CHAT_ATTACHMENTS.put(attachmentKey(room.id, id), bytes);
+      if (!stored) return jsonResponse(503, { error: '附件暫時無法儲存，請重試。' });
+      if (request.signal.aborted || this.members.get(token) !== member || lesson.closing || member.mediaRoom !== lesson.mainMedia ||
+          (!identity.teacher && !lesson.studentAttachments)) {
+        return jsonResponse(409, { error: '課堂狀態已變更。附件尚未送出。' });
+      }
+      const row = getAttachment(this.sql, id);
+      const attachment = publicAttachment({ ...row, status: 'ready' });
+      return await this.handleClassroom('/class-chat', member, data, attachment);
+    } catch (error) {
+      console.error('Classroom attachment upload failed', error);
+      return jsonResponse(503, { error: '附件暫時無法上傳，請重試。' });
+    } finally {
+      identity.attachmentUploading = false;
+      this.attachmentUploads.delete(id);
+    }
+  }
+
+  async accessAttachment(data, fixed, withdraw = false) {
+    if (!this.env.CHAT_ATTACHMENTS) return jsonResponse(503, { error: '附件服務尚未開放。' });
+    const row = getAttachment(this.sql, data.id);
+    const member = this.members.get(data.token);
+    const live = member && member.room.id === row?.room && member.room.lesson && !member.room.lesson.closing &&
+      (!fixed || member.room.lesson.fixed);
+    const archive = row && row.room === data.room && await authorizedArchive(this.sql, data.room, data.resume);
+    if (!row || row.status === 'pending' || (!archive && (!live || (withdraw && !member.identity.teacher)))) {
+      return jsonResponse(403, { error: '無法存取這個附件。' });
+    }
+    if (withdraw) {
+      if (row.status === 'ready' && row.expires_at > Date.now()) {
+        this.sql.exec("UPDATE chat_attachments SET status = 'removed', cleanup_at = ? WHERE id = ?", Date.now(), row.id);
+        const attachment = publicAttachment({ ...row, status: 'removed' });
+        const room = this.rooms.get(row.room);
+        const message = room?.lesson.messages.find(message => message.id === row.id);
+        if (message) message.attachment = attachment;
+        for (const recipient of room?.members ?? []) this.send(recipient, { type: 'class-chat-attachment', attachment });
+        await this.scheduleAttachmentCleanup();
+        return jsonResponse(200, attachment);
+      }
+      return jsonResponse(200, publicAttachment(row));
+    }
+    if (publicAttachment(row).status !== 'ready') return jsonResponse(410, { error: '附件已撤下或到期。' });
+    const object = await this.env.CHAT_ATTACHMENTS.get(attachmentKey(row.room, row.id));
+    if (!object || publicAttachment(getAttachment(this.sql, row.id)).status !== 'ready') {
+      return jsonResponse(410, { error: '附件已撤下或到期。' });
+    }
+    return new Response(object.body, { headers: {
+      'Content-Type': row.mime,
+      'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(row.filename).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16)),
+      'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox',
+    } });
+  }
+
+  async handleClassroom(path, member, data, attachment) {
     const { room, identity } = member;
     const lesson = room.lesson;
     if (!lesson || lesson.closing) return jsonResponse(410, { error: '課堂已結束。' });
@@ -471,6 +653,13 @@ export class ClassroomHub {
       return jsonResponse(409, { error: '請回主教室使用這項功能。' });
     }
     if (path === '/class-chat') {
+      if (data.action === 'student-attachments') {
+        if (!identity.teacher || !this.env.CHAT_ATTACHMENTS) return jsonResponse(403, { error: '只有開課教師可以設定附件。' });
+        lesson.studentAttachments = data.allowed === true;
+        lesson.version++;
+        this.updateClassroom(room);
+        return jsonResponse(200, this.classroomSnapshot(member));
+      }
       if (data.action === 'unpin') {
         if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以管理置頂公告。' });
         lesson.pinnedAnnouncement = null;
@@ -492,12 +681,13 @@ export class ClassroomHub {
         return jsonResponse(403, { error: '只有開課教師可以發送或置頂公告。' });
       }
       const text = typeof data.text === 'string' ? data.text.trim() : '';
-      if (!text || text.length > 500) return jsonResponse(400, { error: '請輸入 1 到 500 字的留言。' });
+      if ((!text && !attachment) || text.length > 500) return jsonResponse(400, { error: '請輸入 1 到 500 字的留言，或選擇附件。' });
       const previous = lesson.messages.find(message => message.id === data.id);
       if (previous) return jsonResponse(200, announcement ? this.classroomSnapshot(member) : {});
       if (typeof data.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(data.id)) {
         return jsonResponse(400, { error: '無效的留言。' });
       }
+      if (!attachment && this.attachmentUploads.has(data.id)) return jsonResponse(409, { error: '附件仍在上傳。' });
       const now = Date.now();
       if (now - (identity.lastChat ?? 0) < 400) return jsonResponse(429, { error: '請稍候再送出留言。' });
       identity.lastChat = now;
@@ -508,8 +698,16 @@ export class ClassroomHub {
         text,
         at: new Date(now).toISOString(),
         ...(announcement ? { announcement: true } : {}),
+        ...(attachment ? { attachment } : {}),
       };
-      appendChat(this.sql, room.id, message);
+      if (attachment) {
+        this.ctx.storage.transactionSync(() => {
+          appendChat(this.sql, room.id, message);
+          this.sql.exec("UPDATE chat_attachments SET status = 'ready', cleanup_at = expires_at WHERE id = ?", data.id);
+        });
+      } else {
+        appendChat(this.sql, room.id, message);
+      }
       lesson.messages.push(message);
       if (lesson.messages.length > CHAT_LIMIT) lesson.messages.shift();
       for (const recipient of room.members) {
@@ -522,7 +720,7 @@ export class ClassroomHub {
         lesson.version++;
         this.updateClassroom(room);
       }
-      return jsonResponse(200, announcement ? this.classroomSnapshot(member) : {});
+      return jsonResponse(200, announcement || attachment ? this.classroomSnapshot(member) : {});
     }
     if (path === '/class-vote') {
       if (identity.teacher) return jsonResponse(403, { error: '只有學生可以投票。' });
@@ -535,6 +733,7 @@ export class ClassroomHub {
       }
       poll.votes.set(identity, data.choice);
       poll.counts[data.choice]++;
+      this.archivePoll(room);
       lesson.version++;
       const teacher = [...room.members].find(person => person.identity.teacher);
       if (teacher) this.updateClassroom(room, [teacher]);
@@ -563,6 +762,7 @@ export class ClassroomHub {
     } else {
       return jsonResponse(409, { error: '目前沒有可結束的調查。' });
     }
+    this.archivePoll(room);
     lesson.version++;
     this.updateClassroom(room);
     return jsonResponse(200, this.classroomSnapshot(member));
@@ -740,9 +940,11 @@ export class ClassroomHub {
       const enabled = this.rt.realtimeEnabled(this.env);
       return jsonResponse(200, { group: enabled, classroom: enabled, classroomPoll: enabled });
     }
+    if (request.method === 'POST' && path === '/class-chat-file') return this.uploadAttachment(request, fixed);
     if (request.method !== 'POST' || ![
       '/enter', '/events', '/signal', '/leave', '/media', '/media-state', '/moderate',
       '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout',
+      '/class-chat-file-read', '/class-chat-file-remove',
     ].includes(path)) {
       return jsonResponse(404, { error: '找不到頁面。' });
     }
@@ -775,8 +977,11 @@ export class ClassroomHub {
         : ended ? { title: ended, ended: true } : {});
     }
     if (path === '/class-chat-export') {
-      const archive = await exportChat(this.sql, data.room, data.resume);
-      return archive ? jsonResponse(200, archive) : jsonResponse(403, { error: '只有開課教師可以下載留言。' });
+      const archive = await exportChat(this.sql, data.room, data.resume, data.scope);
+      return archive ? jsonResponse(200, archive) : jsonResponse(403, { error: '只有開課教師可以查看課堂紀錄。' });
+    }
+    if (path === '/class-chat-file-read' || path === '/class-chat-file-remove') {
+      return this.accessAttachment(data, fixed, path === '/class-chat-file-remove');
     }
     if (path === '/enter') {
       let fixedTeacher = false;
@@ -880,7 +1085,10 @@ export class ClassroomHub {
       room.members.add(member);
       if (room.lesson) {
         const round = room.lesson.breakout;
-        if (round && !member.identity.teacher) this.assignBreakout(round, member.identity);
+        if (round && !member.identity.teacher && !round.assignments.has(member.identity)) {
+          this.assignBreakout(round, member.identity);
+          this.archiveBreakout(room);
+        }
         this.moveClassroomMedia(member, this.breakoutGroup(member) ?? room.lesson.mainMedia);
         this.publishBreakouts(room, member);
       } else {

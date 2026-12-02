@@ -1,41 +1,39 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { ClassroomHub } from '../src/classroom-hub.js';
 import { createRealtimeSession, generateIceServers } from '../src/realtime.js';
 import worker from '../src/worker.js';
 
-function createMockSql() {
-  const archives = new Map();
-  const messages = [];
+function createSqliteStorage() {
+  const database = new DatabaseSync(':memory:');
+  let alarmTime = null;
   return {
-    exec(query, ...params) {
-      const q = query.trim();
-      if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX') || q.startsWith('ALTER TABLE')) {
-        return { toArray: () => [] };
-      }
-      if (q.startsWith('INSERT INTO chat_archives')) {
-        const [room, title, teacher_hash, created_at] = params;
-        if (archives.has(room)) throw new Error('UNIQUE constraint failed');
-        archives.set(room, { room, title, teacher_hash, created_at });
-        return { toArray: () => [] };
-      }
-      if (q.startsWith('SELECT title, teacher_hash FROM chat_archives')) {
-        const row = archives.get(params[0]);
-        return { toArray: () => (row ? [row] : []) };
-      }
-      if (q.startsWith('INSERT OR IGNORE INTO chat_messages')) {
-        const [id, room, name, teacher, text, at, kind = 'message'] = params;
-        if (!messages.some(m => m.id === id)) {
-          messages.push({ seq: messages.length + 1, id, room, name, teacher, text, at, kind });
+    sql: {
+      exec(query, ...params) {
+        if (/^\s*(?:CREATE|ALTER)\b/i.test(query)) {
+          database.exec(query);
+          return { toArray: () => [] };
         }
+        const statement = database.prepare(query);
+        if (/^\s*SELECT\b/i.test(query)) return { toArray: () => statement.all(...params) };
+        statement.run(...params);
         return { toArray: () => [] };
-      }
-      if (q.startsWith('SELECT id, name, teacher, text, at')) {
-        const room = params[0];
-        return { toArray: () => messages.filter(m => m.room === room) };
-      }
-      throw new Error('Unhandled SQL in mock: ' + q);
+      },
     },
+    transactionSync(callback) {
+      database.exec('BEGIN');
+      try {
+        const result = callback();
+        database.exec('COMMIT');
+        return result;
+      } catch (error) {
+        database.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    async getAlarm() { return alarmTime; },
+    async setAlarm(value) { alarmTime = value; },
   };
 }
 
@@ -78,15 +76,16 @@ function createMockRealtime() {
   };
 }
 
-function createHarness() {
-  const sql = createMockSql();
+function createHarness(bucket) {
+  const storage = createSqliteStorage();
   const rt = createMockRealtime();
   const env = {
     MEETING_FIXED_TEACHER_CODE: 'secret-pass',
     CF_REALTIME_APP_ID: 'app-123',
     CF_REALTIME_APP_SECRET: 'secret-456',
+    CHAT_ATTACHMENTS: bucket,
   };
-  const hub = new ClassroomHub({ storage: { sql } }, env, rt);
+  const hub = new ClassroomHub({ storage }, env, rt);
   const call = async (path, method = 'GET', body) => {
     const req = new Request(`https://example.workers.dev${path}`, {
       method,
@@ -97,7 +96,7 @@ function createHarness() {
     const json = await res.json();
     return { status: res.status, json };
   };
-  return { hub, rt, env, call };
+  return { hub, rt, env, call, storage };
 }
 
 test('完整固定課堂流程：開課、入班、互動、分組隔離、Cloudflare Realtime 影音與留言匯出', async () => {
@@ -196,6 +195,24 @@ test('完整固定課堂流程：開課、入班、互動、分組隔離、Cloud
   assert.equal(voteRes.json.survey.choice, 0);
   assert.equal(voteRes.json.survey.counts, undefined);
 
+  const firstCloud = await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, action: 'publish', activity: 'word-cloud', question: '關鍵概念？',
+  });
+  assert.equal(firstCloud.status, 200);
+  const firstCloudId = firstCloud.json.wordCloud.id;
+  for (const student of [s1, s2]) {
+    res = await call('/ntputec/class-poll', 'POST', {
+      token: student.token, action: 'submit', activity: 'word-cloud', cloud: firstCloudId, word: '遷移',
+    });
+    assert.equal(res.status, 200);
+  }
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, action: 'close', activity: 'word-cloud', cloud: firstCloudId,
+  })).status, 200);
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, action: 'publish', activity: 'word-cloud', question: '課後印象？',
+  })).status, 200);
+
   // 9. 分組討論：分成 2 組並檢查跨組訂閱隔離
   const startBr = await call('/ntputec/class-breakout', 'POST', {
     token: teacher.token, action: 'start', count: 2, minutes: 5, text: '請討論教案重點',
@@ -234,6 +251,26 @@ test('完整固定課堂流程：開課、入班、互動、分組隔離、Cloud
   assert.equal(res.status, 200);
   assert.equal(res.json.messages.length, 1);
   assert.ok(rt.closed.length >= 1);
+
+  const archived = (scope, resume = teacher.resume) => call('/ntputec/class-chat-export', 'POST', {
+    room: teacher.room, resume, scope,
+  });
+  assert.equal((await archived('summary', s1.resume)).status, 403);
+  assert.equal((await archived('history', s1.resume)).status, 403);
+  const summary = await archived('summary');
+  assert.deepEqual(Object.keys(summary.json), ['title', 'createdAt']);
+  const history = await archived('history');
+  assert.equal(history.status, 200);
+  assert.equal(history.json.messages[0].text, '老師好！');
+  const [poll, cloud, nextCloud, breakout] = history.json.activities;
+  assert.deepEqual(history.json.activities.map(activity => activity.kind), ['poll', 'word-cloud', 'word-cloud', 'breakout']);
+  assert.deepEqual(poll.counts, [1, 0]);
+  assert.equal(poll.open, false);
+  assert.deepEqual(cloud.words, [{ text: '遷移', count: 2 }]);
+  assert.equal(nextCloud.open, false);
+  assert.equal(breakout.topic, '請討論教案重點');
+  assert.deepEqual(breakout.groups, [{ number: 1, students: ['學生甲'] }, { number: 2, students: ['學生乙'] }]);
+  assert.ok(breakout.endedAt >= breakout.startedAt);
 });
 
 test('Worker 靜態 HTML 注入明亮主題與固定入口路徑改寫', async () => {
@@ -390,4 +427,75 @@ test('教師專屬公告與置頂權限驗證：學生無法發送或管理公�
   assert.equal(exported.json.messages[0].announcement, true);
 
   await call('/ntputec/class-end', 'POST', { token: teacher.token });
+});
+
+test('全班聊天室附件具備教師控制、重試去重、歷史權限與撤下狀態', async () => {
+  const objects = new Map();
+  const bucket = {
+    async put(key, bytes) { objects.set(key, bytes.slice()); return {}; },
+    async get(key) { return objects.has(key) ? { body: objects.get(key) } : null; },
+    async delete(key) { objects.delete(key); },
+  };
+  const { call, hub, storage, env, rt } = createHarness(bucket);
+  const origin = 'https://example.workers.dev';
+  const teacher = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '老師', title: '附件測試',
+  })).json;
+  const student = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生' })).json;
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZXDsAAAAASUVORK5CYII=', 'base64');
+  const id = crypto.randomUUID();
+  const postFile = (token, received = png, fields = {}) => hub.fetch(new Request(origin + '/ntputec/class-chat-file', {
+    method: 'POST', body: received, headers: {
+      'X-Classroom-Token': token,
+      'X-Chat-Message': encodeURIComponent(JSON.stringify({ id, text: '', filename: '圖片.png', size: received.length, ...fields })),
+    },
+  }));
+  assert.equal((await postFile(student.token)).status, 403);
+  assert.equal((await call('/ntputec/class-chat', 'POST', { token: student.token, action: 'student-attachments', allowed: true })).status, 403);
+  assert.equal((await call('/ntputec/class-chat', 'POST', { token: teacher.token, action: 'student-attachments', allowed: true })).status, 200);
+  assert.equal((await postFile(student.token, Buffer.from('not an image'))).status, 415);
+  assert.equal((await postFile(student.token, png, { size: 10 * 1024 ** 2 + 1 })).status, 413);
+  assert.equal((await postFile(student.token)).status, 200);
+  assert.equal((await postFile(student.token)).status, 200);
+  assert.equal(objects.size, 1);
+
+  const read = (service, access) => service.fetch(new Request(origin + '/ntputec/class-chat-file-read', {
+    method: 'POST', body: JSON.stringify({ ...access, id }),
+  }));
+  const live = await read(hub, { token: student.token });
+  assert.equal(live.headers.get('Content-Type'), 'image/png');
+  assert.deepEqual(Buffer.from(await live.arrayBuffer()), png);
+  assert.equal((await read(hub, { token: 'invalid' })).status, 403);
+  assert.equal((await call('/ntputec/class-chat-file-remove', 'POST', { id, token: student.token })).status, 403);
+  const messages = (await call('/ntputec/class-chat-export', 'POST', { room: teacher.room, resume: teacher.resume, scope: 'history' })).json.messages;
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].attachment.filename, '圖片.png');
+  assert.equal(messages[0].attachment.status, 'ready');
+
+  const expiring = crypto.randomUUID();
+  const pdf = Buffer.from('%PDF-1.7\n%%EOF');
+  assert.equal((await postFile(teacher.token, pdf, { id: expiring, filename: '教材.pdf' })).status, 200);
+  storage.sql.exec('UPDATE chat_attachments SET expires_at = ?, cleanup_at = ? WHERE id = ?', Date.now() - 1, Date.now() - 1, expiring);
+  await hub.alarm();
+  assert.equal(storage.sql.exec('SELECT * FROM chat_attachments WHERE id = ?', expiring).toArray()[0].status, 'expired');
+  assert.equal(objects.size, 1);
+
+  await call('/ntputec/class-end', 'POST', { token: teacher.token });
+  const restarted = new ClassroomHub({ storage }, env, rt);
+  assert.equal((await read(restarted, { token: student.token })).status, 403);
+  assert.equal((await read(restarted, { room: teacher.room, resume: student.resume })).status, 403);
+  const archiveCredential = { room: teacher.room, resume: teacher.resume };
+  assert.equal((await read(restarted, archiveCredential)).status, 200);
+  const nextTeacher = await restarted.fetch(new Request(origin + '/ntputec/enter', {
+    method: 'POST', body: JSON.stringify({ fixedTeacher: true, teacherCode: 'secret-pass', name: '另一堂的老師', title: '另一堂' }),
+  })).then(response => response.json());
+  assert.equal((await read(restarted, { token: nextTeacher.token })).status, 403);
+  const withdrawn = await restarted.fetch(new Request(origin + '/ntputec/class-chat-file-remove', {
+    method: 'POST', body: JSON.stringify({ ...archiveCredential, id }),
+  }));
+  assert.equal((await withdrawn.json()).status, 'removed');
+  assert.equal((await read(restarted, archiveCredential)).status, 410);
+  await restarted.alarm();
+  assert.equal(objects.size, 0);
+  await restarted.fetch(new Request(origin + '/ntputec/class-end', { method: 'POST', body: JSON.stringify({ token: nextTeacher.token }) }));
 });

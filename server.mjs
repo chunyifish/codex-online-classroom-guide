@@ -11,6 +11,8 @@ const files = new Map([
   ['/classroom.js', ['classroom.js', 'text/javascript; charset=utf-8']],
   ['/breakout.js', ['breakout.js', 'text/javascript; charset=utf-8']],
   ['/lesson-recording.js', ['lesson-recording.js', 'text/javascript; charset=utf-8']],
+  ['/teacher-tools.js', ['teacher-tools.js', 'text/javascript; charset=utf-8']],
+  ['/attachments.js', ['attachments.js', 'text/javascript; charset=utf-8']],
   ['/download.js', ['download.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);

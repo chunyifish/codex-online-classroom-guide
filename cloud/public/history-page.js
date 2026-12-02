@@ -1,0 +1,282 @@
+import { attachmentCard, classroomResponse, readChatFile } from './attachments.js';
+import { download } from './download.js';
+
+const view = Object.fromEntries([...document.querySelectorAll('[id]')].map(node => [node.id, node]));
+const prefix = location.pathname.startsWith('/tec/') ? '/tec' : '/ntputec';
+const credentialsPrefix = prefix === '/tec' ? 'classroom-chat:tec:' : 'classroom-chat:';
+const zone = 'Asia/Taipei';
+const time = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 'short', timeZone: zone });
+const day = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: zone });
+const tabs = [...view['lesson-tabs'].querySelectorAll('button')];
+const categories = {
+  messages: '留言', poll: '投票', 'word-cloud': '文字雲', breakout: '分組討論', attachments: '附件',
+};
+let lessons = [];
+let selected;
+let archive;
+let tab = 'overview';
+let request;
+
+view['back-to-teacher'].href = prefix + '/teacher';
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function action(label, callback) {
+  const button = element('button', label);
+  button.type = 'button';
+  button.onclick = callback;
+  return button;
+}
+
+async function post(path, data, signal) {
+  const response = await classroomResponse(await fetch(prefix + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data), signal,
+  }));
+  return response.json();
+}
+
+function credential(lesson = selected) {
+  return { room: lesson.room, resume: lesson.resume };
+}
+
+function exportText(name, text, type = 'text/plain') {
+  download(new Blob([text], { type: type + ';charset=utf-8' }), archive.title, name);
+}
+
+function exportCsv(name, rows) {
+  const cell = value => {
+    const text = String(value);
+    const safe = typeof value === 'string' && /^\s*[=+\-@]/.test(text) ? "'" + text : text;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  };
+  exportText(name, '\uFEFF' + rows.map(row => row.map(cell).join(',')).join('\r\n'), 'text/csv');
+}
+
+function renderLessons() {
+  const query = view['lesson-search'].value.trim().toLocaleLowerCase('zh-TW');
+  const date = view['lesson-date'].value;
+  const visible = lessons.filter(lesson => {
+    if (!lesson.title.toLocaleLowerCase('zh-TW').includes(query)) return false;
+    if (!date) return true;
+    const parts = Object.fromEntries(day.formatToParts(lesson.createdAt).map(({ type, value }) => [type, value]));
+    return `${parts.year}-${parts.month}-${parts.day}` === date;
+  });
+  view.lessons.replaceChildren(...visible.map(lesson => {
+    const item = element('li');
+    const button = action('', () => selectLesson(lesson, true));
+    button.setAttribute('aria-current', String(lesson === selected));
+    button.append(element('strong', lesson.title), element('small', time.format(lesson.createdAt)));
+    item.append(button);
+    return item;
+  }));
+  if (lessons.length) view['lesson-list-status'].textContent = visible.length ? '' : '找不到符合條件的課堂。';
+  return visible;
+}
+
+async function selectLesson(lesson, showOnMobile = false) {
+  request?.abort();
+  const controller = new AbortController();
+  request = controller;
+  selected = lesson;
+  archive = null;
+  tab = 'overview';
+  view['history-layout'].classList.toggle('show-detail', showOnMobile);
+  renderLessons();
+  view['lesson-detail'].hidden = true;
+  view['lesson-status'].textContent = '正在讀取課堂紀錄…';
+  try {
+    const result = await post('/class-chat-export', { ...credential(), scope: 'history' }, controller.signal);
+    if (request !== controller) return;
+    archive = result;
+    view['lesson-title'].textContent = archive.title;
+    view['lesson-time'].textContent = time.format(archive.createdAt);
+    view['lesson-time'].dateTime = new Date(archive.createdAt).toISOString();
+    view['lesson-detail'].hidden = false;
+    view['lesson-status'].textContent = '';
+    showTab(tab);
+    if (showOnMobile) {
+      view['lesson-title'].tabIndex = -1;
+      view['lesson-title'].focus();
+    }
+  } catch (error) {
+    if (request === controller) view['lesson-status'].textContent = error.message;
+  }
+}
+
+function fileCard(attachment) {
+  const access = credential();
+  const signal = request.signal;
+  return attachmentCard(attachment, {
+    read: id => readChatFile(prefix, access, id, signal),
+    remove: id => post('/class-chat-file-remove', { ...access, id }, signal),
+    changed(updated) {
+      if (signal.aborted) return;
+      const message = archive.messages.find(item => item.attachment?.id === updated.id);
+      if (message) message.attachment = updated;
+      showTab(tab);
+    },
+  });
+}
+
+function showMessages(container, focusId) {
+  const controls = element('div', undefined, 'history-actions');
+  const search = element('input');
+  search.type = 'search';
+  search.placeholder = '搜尋發言人、留言或檔名';
+  search.setAttribute('aria-label', search.placeholder);
+  controls.append(search, action('下載留言 TXT', () => exportText('課堂留言.txt',
+    archive.messages.map(message => `${time.format(new Date(message.at))} ${message.announcement ? '［教師公告］' : ''}${message.name}：${message.text}` +
+      (message.attachment ? ` ［附件：${message.attachment.filename}］` : '')).join('\r\n\r\n'))));
+  const list = element('div');
+  container.append(controls, list);
+  function render() {
+    const query = search.value.trim().toLocaleLowerCase('zh-TW');
+    const filtered = archive.messages.filter(message => `${message.name} ${message.text} ${message.attachment?.filename ?? ''}`
+      .toLocaleLowerCase('zh-TW').includes(query));
+    list.replaceChildren(...filtered.map(message => {
+      const row = element('article', undefined, 'history-record');
+      row.dataset.message = message.id;
+      row.append(element('strong', (message.announcement ? '［教師公告］' : '') + message.name),
+        element('small', time.format(new Date(message.at))));
+      if (message.text) row.append(element('p', message.text));
+      if (message.attachment) row.append(fileCard(message.attachment));
+      return row;
+    }));
+    if (!filtered.length) list.append(element('p', query ? '找不到符合的留言。' : '這堂課沒有留言。'));
+  }
+  search.oninput = render;
+  render();
+  if (focusId) {
+    const message = list.querySelector(`[data-message="${CSS.escape(focusId)}"]`);
+    if (message) { message.tabIndex = -1; message.focus(); }
+  }
+}
+
+function showActivity(container, kind) {
+  const activities = archive.activities.filter(item => item.kind === kind);
+  if (!activities.length) { container.append(element('p', '這堂課沒有已儲存的活動資料。')); return; }
+  const select = element('select');
+  select.setAttribute('aria-label', `選擇${categories[kind]}`);
+  select.append(...activities.map((item, index) => new Option(`${index + 1}．${item.question ?? item.topic}`, index)));
+  const result = element('section', undefined, 'history-record');
+  container.append(select, result);
+  select.onchange = () => {
+    const item = activities[Number(select.value)];
+    result.replaceChildren(element('h3', item.question ?? item.topic));
+    if (kind === 'poll') {
+      const total = item.counts.reduce((sum, count) => sum + count, 0);
+      result.append(element('p', `總票數 ${total} 票`));
+      const rows = item.options.map((option, index) => [option, item.counts[index], (total ? item.counts[index] / total * 100 : 0).toFixed(1) + '%']);
+      for (const [option, votes, percent] of rows) {
+        const bar = element('meter');
+        bar.max = Math.max(1, total);
+        bar.value = votes;
+        bar.setAttribute('aria-label', option);
+        const row = element('div', undefined, 'history-vote');
+        row.append(element('span', option), bar, element('span', `${votes} 票 · ${percent}`));
+        result.append(row);
+      }
+      result.append(action('下載投票 CSV', () => exportCsv('投票統計.csv', [['題目', item.question], ['選項', '票數', '比例'], ...rows])));
+    } else if (kind === 'word-cloud') {
+      const words = [...item.words].sort((a, b) => b.count - a.count || a.text.localeCompare(b.text, 'zh-TW'));
+      const cloud = element('div', undefined, 'history-cloud');
+      cloud.setAttribute('aria-hidden', 'true');
+      for (const word of words) {
+        const tag = element('span', word.text);
+        tag.style.fontSize = `${0.9 + 1.15 * word.count / words[0].count}rem`;
+        cloud.append(tag);
+      }
+      const list = element('ol');
+      list.append(...words.map(word => element('li', `${word.text} · ${word.count} 次`)));
+      result.append(words.length ? cloud : element('p', '尚無關鍵詞。'), list,
+        action('下載詞頻 CSV', () => exportCsv('文字雲詞頻.csv', [['題目', item.question], ['關鍵詞', '次數'],
+          ...words.map(word => [word.text, word.count])])));
+    } else {
+      result.append(element('p', `開始 ${time.format(item.startedAt)} · 設定 ${item.minutes} 分鐘`));
+      if (item.endedAt) result.append(element('p', `結束 ${time.format(item.endedAt)}`));
+      const list = element('ul', undefined, 'history-groups');
+      list.append(...item.groups.map(group => element('li', `第 ${group.number} 組　${group.students.join('、') || '尚無成員'}`)));
+      result.append(list);
+    }
+  };
+  select.onchange();
+}
+
+function showTab(next, focusId) {
+  if (!archive) return;
+  tab = next;
+  for (const button of tabs) {
+    if (button.dataset.tab === next) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  const content = view['lesson-content'];
+  content.replaceChildren(element('h3', categories[next] ?? '本堂課總覽'));
+  const files = archive.messages.filter(message => message.attachment);
+  if (next === 'overview') {
+    const summary = element('div', undefined, 'history-summary');
+    for (const [section, label] of Object.entries(categories)) {
+      const count = section === 'messages' ? archive.messages.length : section === 'attachments' ? files.filter(message =>
+        message.attachment.status === 'ready' && message.attachment.expiresAt > Date.now()).length
+        : archive.activities.filter(item => item.kind === section).length;
+      const button = action('', () => showTab(section));
+      button.append(element('strong', String(count)), element('span', label));
+      summary.append(button);
+    }
+    content.append(summary);
+  } else if (next === 'messages') {
+    showMessages(content, focusId);
+  } else if (next === 'attachments') {
+    if (!files.length) content.append(element('p', '這堂課沒有附件。'));
+    for (const message of [...files].reverse()) {
+      const row = element('article', undefined, 'history-record');
+      row.append(element('small', `${message.name} · ${time.format(new Date(message.at))}`),
+        fileCard(message.attachment), action('查看原留言', () => showTab('messages', message.id)));
+      content.append(row);
+    }
+  } else {
+    showActivity(content, next);
+  }
+}
+
+for (const button of tabs) button.onclick = () => showTab(button.dataset.tab);
+view['lesson-search'].oninput = renderLessons;
+view['lesson-date'].onchange = renderLessons;
+view['show-lesson-list'].onclick = () => {
+  view['history-layout'].classList.remove('show-detail');
+  view['lesson-search'].focus();
+};
+view['export-lesson'].onclick = () => exportText('課堂紀錄.json', JSON.stringify(archive, null, 2), 'application/json');
+
+async function loadLessons() {
+  let unavailable = 0;
+  try {
+    const saved = Object.keys(localStorage).filter(key => key.startsWith(credentialsPrefix))
+      .map(key => ({ room: key.slice(credentialsPrefix.length), resume: localStorage.getItem(key) }))
+      .filter(item => /^[\w-]{16}$/.test(item.room) && /^[\w-]{32}$/.test(item.resume ?? ''));
+    for (let index = 0; index < saved.length; index += 8) {
+      const batch = saved.slice(index, index + 8);
+      const results = await Promise.allSettled(batch.map(item => post('/class-chat-export', { ...item, scope: 'summary' })));
+      results.forEach((result, position) => {
+        if (result.status === 'fulfilled') lessons.push({ ...batch[position], ...result.value });
+        else unavailable++;
+      });
+    }
+  } catch {
+    view['lesson-list-status'].textContent = '無法讀取此瀏覽器的開課紀錄。';
+    view['lesson-status'].textContent = '';
+    return;
+  }
+  lessons = lessons.sort((a, b) => b.createdAt - a.createdAt);
+  if (lessons.length) void selectLesson(lessons[0]);
+  else {
+    view['lesson-list-status'].textContent = unavailable ? '課堂紀錄暫時無法讀取。' : '此瀏覽器尚無可查看的課堂。';
+    view['lesson-status'].textContent = '';
+  }
+}
+
+void loadLessons();

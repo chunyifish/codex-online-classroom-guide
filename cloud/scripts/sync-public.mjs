@@ -15,6 +15,8 @@ const sharedFiles = [
   'breakout.js',
   'download.js',
   'lesson-recording.js',
+  'teacher-tools.js',
+  'attachments.js',
 ];
 
 await mkdir(targetDir, { recursive: true });

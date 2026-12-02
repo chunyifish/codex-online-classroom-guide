@@ -10,6 +10,10 @@ const staticFiles = new Map([
   ['/classroom.js', ['classroom.js', 'text/javascript; charset=utf-8']],
   ['/breakout.js', ['breakout.js', 'text/javascript; charset=utf-8']],
   ['/lesson-recording.js', ['lesson-recording.js', 'text/javascript; charset=utf-8']],
+  ['/teacher-tools.js', ['teacher-tools.js', 'text/javascript; charset=utf-8']],
+  ['/attachments.js', ['attachments.js', 'text/javascript; charset=utf-8']],
+  ['/history-page.js', ['history-page.js', 'text/javascript; charset=utf-8']],
+  ['/teacher/history', ['history.html', 'text/html; charset=utf-8']],
   ['/download.js', ['download.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
@@ -88,7 +92,7 @@ export default {
       if (!assetResponse.ok) {
         return new Response('找不到靜態檔案。', { status: 404, headers: securityHeaders('text/plain; charset=utf-8') });
       }
-      if (normalizedPath !== '/') {
+      if (normalizedPath !== '/' && normalizedPath !== '/teacher/history') {
         return new Response(assetResponse.body, { status: 200, headers: securityHeaders(contentType) });
       }
       let html = await assetResponse.text();
@@ -96,13 +100,15 @@ export default {
       if (useLight) {
         html = html.replace(/<html(?=\s|>)/i, '<html data-classroom-theme="light"');
       }
+      html = html.replace(/<html\b[^>]*>/i, tag => tag.slice(0, -1) + ' data-cloud-classroom>');
       html = applyBrandOverrides(html, env);
       if (isFixed) {
         const assetBase = routePrefix;
         html = html
           .replace('href="/style.css"', `href="${assetBase}/style.css"`)
-          .replace('src="/app.js"', `src="${assetBase}/app.js"`);
-        if (localPath !== '/teacher') {
+          .replace('src="/app.js"', `src="${assetBase}/app.js"`)
+          .replace('src="/history-page.js"', `src="${assetBase}/history-page.js"`);
+        if (localPath !== '/teacher' && localPath !== '/teacher/history') {
           html = html
             .replace('<form id="entry">', '<form id="entry" hidden>')
             .replace('id="fixed-wait" class="activity-panel" hidden', 'id="fixed-wait" class="activity-panel"');

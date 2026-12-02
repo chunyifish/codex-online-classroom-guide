@@ -58,6 +58,12 @@ npx wrangler secret put CF_TURN_API_TOKEN
 
 正式機密存放在 Cloudflare 的 Worker Secrets。本機開發若需憑證，可複製 [`.dev.vars.example`](../cloud/.dev.vars.example) 為 `.dev.vars`，再填入測試帳號的值。GitHub 只需保留範例檔。 [Cloudflare 的機密設定說明](https://developers.cloudflare.com/workers/configuration/secrets/)
 
+### 啟用聊天室附件
+
+為這個教室的 Cloudflare 帳號建立私有 R2 bucket，保持公開存取關閉。在 `cloud/wrangler.jsonc` 啟用 `r2_buckets` 範例，將 `bucket_name` 改為該 bucket 的名稱，綁定名稱使用 `CHAT_ATTACHMENTS`。上傳、預覽與下載都由教室的 Worker 驗證身分後處理。[Cloudflare R2 Workers API](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/)，查閱日期 2026-12-02。
+
+附件以 90 天為期，Durable Object 的排程刪除過期物件及未送出的暫存檔。部署後先用測試課核對教師發圖、學生上傳開關、課後下載與撤下。沒有 R2 綁定的教室可繼續使用文字聊天室和原有紀錄。
+
 ## 4. 驗收新教室
 
 使用 Wrangler 輸出的網址，例如 `https://<worker-name>.<account-subdomain>.workers.dev`。

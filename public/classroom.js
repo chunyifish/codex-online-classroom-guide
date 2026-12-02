@@ -1,3 +1,6 @@
+import { readActivityDraft } from './teacher-tools.js';
+import { attachmentCard, fileSize } from './attachments.js';
+
 const draftKey = 'classroom-poll-draft';
 let temporaryDraft;
 
@@ -124,7 +127,7 @@ export function openDraftEditor(view, onSave) {
   dialog.showModal();
 }
 
-export function classroom({ view, initial, post, onEnd, report, status }) {
+export function classroom({ view, initial, post, readFile, uploadFile, onEnd, report, status }) {
   let current = initial;
   let closed = false;
   let panel = 'chat';
@@ -134,6 +137,8 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
   let restorePanel;
   let unread = 0;
   let chatRequest;
+  let selectedFile;
+  let selectedUrl;
   let displayedPoll;
   let displayedCloud;
   const seen = new Set();
@@ -335,7 +340,9 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
     text.className = 'chat-text';
     appendLinkedText(text, message.text);
     item.dataset.message = message.id;
-    item.append(meta, text);
+    item.append(meta);
+    if (message.text) item.append(text);
+    if (message.attachment) item.append(makeAttachment(message.attachment));
     list.append(item);
     if (list.children.length > 100) {
       seen.delete(list.firstElementChild.dataset.message);
@@ -344,6 +351,34 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
     if (atEnd) list.scrollTop = list.scrollHeight;
     if (notify && panel !== 'chat') unread = Math.min(unread + 1, 100);
     panelLabels();
+  }
+
+  function attachmentChanged(attachment) {
+    if (closed) return;
+    const before = view['chat-messages'].querySelector(`[data-attachment="${CSS.escape(attachment.id)}"]`);
+    before?.replaceWith(makeAttachment(attachment));
+  }
+
+  function makeAttachment(attachment) {
+    return attachmentCard(attachment, {
+      read: readFile, changed: attachmentChanged,
+      remove: teacher ? id => post('/class-chat-file-remove', { id }) : null,
+    });
+  }
+
+  function chooseFile(file) {
+    if (selectedUrl) URL.revokeObjectURL(selectedUrl);
+    selectedUrl = null;
+    selectedFile = file;
+    if (!file) view['chat-file'].value = '';
+    view['chat-text'].required = !file;
+    view['chat-file-selection'].hidden = !file;
+    const image = view['chat-file-preview'];
+    image.removeAttribute('src');
+    image.hidden = !file || !/\.(jpe?g|png|webp)$/i.test(file.name);
+    if (!image.hidden) image.src = selectedUrl = URL.createObjectURL(file);
+    view['chat-file-name'].textContent = file ? `${file.name} · ${fileSize(file.size)}` : '';
+    view['chat-file-status'].textContent = '';
   }
 
   function refreshDraft() {
@@ -360,6 +395,13 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
   function render(snapshot) {
     if (closed || snapshot.version < current.version) return;
     current = snapshot;
+    const mayAttach = snapshot.attachmentsEnabled && (teacher || snapshot.studentAttachments);
+    view['chat-file-tools'].hidden = !mayAttach;
+    if (!mayAttach && selectedFile) chooseFile();
+    const toggleAttachment = view['allow-student-attachments'];
+    toggleAttachment.hidden = !teacher || !snapshot.attachmentsEnabled || inBreakout;
+    toggleAttachment.setAttribute('aria-pressed', String(Boolean(snapshot.studentAttachments)));
+    toggleAttachment.textContent = snapshot.studentAttachments ? '學生附件：開啟' : '學生附件：關閉';
     renderPinnedAnnouncement(snapshot.pinnedAnnouncement ?? null);
     renderCloud(snapshot.wordCloud);
     const survey = snapshot.survey;
@@ -497,6 +539,7 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
   function wordCloudAction(data) {
     return post('/class-poll', { ...data, activity: 'word-cloud' });
   }
+  if (teacher) view['cloud-topic'].value = readActivityDraft('word-cloud')?.topic ?? '';
   view['cloud-publish'].onsubmit = event => {
     event.preventDefault();
     const question = view['cloud-topic'].value.trim();
@@ -530,20 +573,53 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
       view['chat-form'].requestSubmit();
     }
   };
+  view['allow-student-attachments'].onclick = () => run(view['allow-student-attachments'], async () => {
+    render(await post('/class-chat', { action: 'student-attachments', allowed: !current.studentAttachments }));
+  });
+  view['choose-chat-file'].onclick = () => view['chat-file'].click();
+  view['remove-chat-file'].onclick = () => chooseFile();
+  view['chat-file'].onchange = event => {
+    const file = event.target.files[0];
+    if (file && (file.size < 1 || file.size > 10 * 1024 ** 2 || !/\.(jpe?g|png|webp|pdf|docx|pptx|xlsx)$/i.test(file.name))) {
+      chooseFile();
+      view['chat-file-status'].textContent = '請選擇 10 MB 以內的 JPG、PNG、WebP、PDF、DOCX、PPTX 或 XLSX。';
+      return;
+    }
+    chooseFile(file);
+  };
   view['chat-form'].onsubmit = event => {
     event.preventDefault();
     const text = view['chat-text'].value.trim();
-    if (!text) return;
+    if ((!text && !selectedFile) || view['send-chat'].disabled) return;
     const announcement = teacher && Boolean(view['chat-as-announcement']?.checked);
-    if (chatRequest?.text !== text || Boolean(chatRequest?.announcement) !== announcement) {
+    if (chatRequest?.text !== text || Boolean(chatRequest?.announcement) !== announcement || chatRequest?.file !== selectedFile) {
       chatRequest = {
         id: crypto.randomUUID(),
         text,
+        file: selectedFile,
         ...(announcement ? { announcement: true, pin: true } : {}),
       };
     }
     run(view['send-chat'], async () => {
-      const result = await post('/class-chat', chatRequest);
+      const { file, ...message } = chatRequest;
+      let result;
+      if (file) {
+        const controls = ['chat-file', 'choose-chat-file', 'remove-chat-file'].map(id => view[id]);
+        controls.forEach(control => { control.disabled = true; });
+        view['chat-file-status'].textContent = '正在上傳附件…';
+        try {
+          result = await uploadFile(message, file);
+          if (!closed) chooseFile();
+        } catch (error) {
+          if (!closed) view['chat-file-status'].textContent = error.message + ' 可再次按送出重試。';
+          return;
+        } finally {
+          controls.forEach(control => { control.disabled = false; });
+        }
+      } else {
+        result = await post('/class-chat', message);
+      }
+      if (closed) return;
       if (result?.type === 'classroom') render(result);
       if (view['chat-text'].value.trim() === text) view['chat-text'].value = '';
       if (announcement && view['chat-as-announcement']) {
@@ -564,9 +640,11 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
   return {
     render,
     messageReceived,
+    attachmentChanged,
     setBreakout(active) {
       if (active === inBreakout) return;
       inBreakout = active;
+      view['allow-student-attachments'].hidden = active || !teacher || !current.attachmentsEnabled;
       restorePanel = undefined;
       if (active) {
         exportWasHidden = view['live-chat-export'].hidden;
@@ -597,6 +675,8 @@ export function classroom({ view, initial, post, onEnd, report, status }) {
     },
     close() {
       closed = true;
+      chooseFile();
+      view['allow-student-attachments'].hidden = true;
       layoutObserver.disconnect();
       window.removeEventListener('resize', fitShare);
       window.visualViewport?.removeEventListener('resize', fitShare);

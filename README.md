@@ -5,6 +5,13 @@
 - [Cloudflare 雲端版](docs/Cloudflare雲端部署指南.md)使用 Workers、SQLite Durable Objects 和 Cloudflare Realtime SFU／TURN。部署完成後由 Cloudflare 提供服務。
 - 本機自架版使用 Node.js、瀏覽器原生 WebRTC 和 Go／Pion SFU。依下方說明啟動。
 
+## 課前準備與課後紀錄
+
+- 教師可從課前工具準備單題投票、文字雲，以及分組的題目、組數和分鐘。草稿留在同一個瀏覽器。開課後帶入文字雲和分組設定，由教師確認後發布或開始。
+- Cloudflare 版的「課堂紀錄」是獨立教師頁面。可依課名、日期找課，查看全班留言、歷次投票、文字雲、分組和附件，並匯出整堂 JSON、留言 TXT 或活動 CSV。清單使用原開課瀏覽器保存的教師憑證。改版前的課堂可查看原已保存的留言。
+- 綁定私有 R2 後，全班聊天室可附上圖片或文件。教師可在課中開放學生上傳，課後從該堂課的「附件」頁下載。每則一檔，每檔上限 10 MB，每堂課 200 MB，保存 90 天。[部署方式](docs/Cloudflare雲端部署指南.md#啟用聊天室附件)
+- Cloudflare 版使用支援 MP4 編碼的桌面 Chrome 或 Edge 時，教師按「停止錄影」即可下載 MP4。錄影檔存到教師電腦的下載位置。
+
 ## 交給另一台電腦的 Codex
 
 將 [這個 GitHub 儲存庫](https://github.com/chunyifish/codex-online-classroom-guide) 和以下指令一起貼上。

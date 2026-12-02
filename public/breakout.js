@@ -1,6 +1,14 @@
+import { readActivityDraft } from './teacher-tools.js';
+
 export function breakoutDiscussion({ view, teacher, initial, request, setMediaRoom, isRecording, report, showBreakout }) {
   const dialog = view['breakout-dialog'];
   const countInput = view['breakout-count'];
+  const draft = teacher && readActivityDraft('breakout');
+  if (draft) {
+    countInput.value = draft.count;
+    view['breakout-minutes'].value = draft.minutes;
+    view['breakout-setup-topic'].value = draft.topic;
+  }
   const chat = view['breakout-chat'];
   const chatText = view['breakout-chat-text'];
   const messages = view['breakout-messages'];

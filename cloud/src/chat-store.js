@@ -1,3 +1,5 @@
+import { publicAttachment } from './chat-attachments.js';
+
 const roomPattern = /^[A-Za-z0-9_-]{16}$/;
 const resumePattern = /^[A-Za-z0-9_-]{32}$/;
 const encoder = new TextEncoder();
@@ -35,12 +37,32 @@ export function ensureChatSchema(sql) {
     );
     CREATE INDEX IF NOT EXISTS idx_chat_messages_room_seq
       ON chat_messages (room, seq);
+    CREATE TABLE IF NOT EXISTS classroom_activities (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      room TEXT NOT NULL,
+      id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      UNIQUE (room, id)
+    );
+    CREATE TABLE IF NOT EXISTS chat_attachments (
+      id TEXT PRIMARY KEY, room TEXT NOT NULL, owner TEXT NOT NULL,
+      filename TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL,
+      status TEXT NOT NULL, expires_at INTEGER NOT NULL, cleanup_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS chat_attachments_room ON chat_attachments (room);
+    CREATE INDEX IF NOT EXISTS chat_attachments_cleanup ON chat_attachments (cleanup_at);
   `);
   try {
     sql.exec("ALTER TABLE chat_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'message'");
   } catch {
     // Column already exists on newly created or migrated databases.
   }
+}
+
+export function saveActivity(sql, room, kind, { id, ...details }) {
+  sql.exec(`INSERT INTO classroom_activities (room, id, kind, payload) VALUES (?, ?, ?, ?)
+    ON CONFLICT (room, id) DO UPDATE SET payload = excluded.payload`, room, id, kind, JSON.stringify(details));
 }
 
 export async function createChatArchive(sql, room, title, teacherResume) {
@@ -74,7 +96,7 @@ export function appendChat(sql, room, message) {
   );
 }
 
-export async function exportChat(sql, room, resume) {
+export async function authorizedArchive(sql, room, resume) {
   if (typeof resume !== 'string' || !resumePattern.test(resume)) return null;
   const archive = chatArchiveInfo(sql, room);
   if (!archive) return null;
@@ -84,18 +106,36 @@ export async function exportChat(sql, room, resume) {
     diff |= archive.teacherHash.charCodeAt(i) ^ candidateHash.charCodeAt(i);
   }
   if (diff !== 0) return null;
+  return archive;
+}
+
+export async function exportChat(sql, room, resume, scope) {
+  const archive = await authorizedArchive(sql, room, resume);
+  if (!archive) return null;
+  const metadata = { title: archive.title };
+  if (scope === 'summary' || scope === 'history') {
+    metadata.createdAt = sql.exec('SELECT created_at FROM chat_archives WHERE room = ?', room).toArray()[0]?.created_at;
+  }
+  if (scope === 'summary') return metadata;
+  const attachments = new Map(sql.exec('SELECT * FROM chat_attachments WHERE room = ? AND status != ?', room, 'pending')
+    .toArray().map(row => [row.id, publicAttachment(row)]));
   const rows = sql.exec(
     'SELECT id, name, teacher, text, at, kind FROM chat_messages WHERE room = ? ORDER BY seq ASC',
     room,
   ).toArray();
   return {
-    title: archive.title,
+    ...metadata,
+    ...(scope === 'history' ? {
+      activities: sql.exec('SELECT id, kind, payload FROM classroom_activities WHERE room = ? ORDER BY seq', room)
+        .toArray().map(row => ({ id: row.id, kind: row.kind, ...JSON.parse(row.payload) })),
+    } : {}),
     messages: rows.map(row => ({
       id: row.id,
       name: row.name,
       teacher: Boolean(row.teacher),
       text: row.text,
       at: row.at,
+      ...(attachments.has(row.id) ? { attachment: attachments.get(row.id) } : {}),
       ...(row.kind === 'announcement' ? { announcement: true } : {}),
     })),
   };

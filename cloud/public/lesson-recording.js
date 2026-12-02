@@ -1,6 +1,6 @@
 import { download } from './download.js';
 
-export function lessonRecording({ title, status, button, indicator, compact = false }) {
+export function lessonRecording({ title, status, button, indicator, compact = false, mp4Only = false }) {
   let current;
 
   function updateButton(recording) {
@@ -38,6 +38,10 @@ export function lessonRecording({ title, status, button, indicator, compact = fa
     if (current) return;
     if (!video || video.readyState !== 'live') throw new Error('請先分享畫面或開啟相機，再開始錄影。');
     if (!window.MediaRecorder || !window.AudioContext) throw new Error('請使用支援錄影的桌面瀏覽器。');
+    const formats = mp4Only ? ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1,opus', 'video/mp4']
+      : ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+    const mimeType = formats.find(type => MediaRecorder.isTypeSupported(type));
+    if (mp4Only && !mimeType) throw new Error('此瀏覽器無法直接錄製 MP4，請使用最新版桌面 Chrome 或 Edge。');
     const context = new AudioContext();
     const audio = context.createMediaStreamDestination();
     const chunks = [];
@@ -45,8 +49,6 @@ export function lessonRecording({ title, status, button, indicator, compact = fa
     const stream = new MediaStream([videoCopy, ...audio.stream.getAudioTracks()]);
     let recordingError;
     try {
-      const mimeType = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
-        .find(type => MediaRecorder.isTypeSupported(type));
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       current = { context, audio, recorder, video };
       recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
@@ -61,7 +63,7 @@ export function lessonRecording({ title, status, button, indicator, compact = fa
           status(recordingError || '錄影尚未產生內容，請重新錄製。');
           return;
         }
-        const type = chunks[0].type || recorder.mimeType;
+        const type = chunks[0].type || recorder.mimeType || mimeType || '';
         download(new Blob(chunks, { type }), title, type.includes('mp4') ? '錄影.mp4' : '錄影.webm');
         status(recordingError ? '錄影中斷，已開始下載可用的片段。' : '已開始下載課堂錄影。');
       };

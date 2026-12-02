@@ -1,5 +1,7 @@
 import { download } from './download.js';
 import { lessonRecording } from './lesson-recording.js';
+import { openActivityDraft } from './teacher-tools.js';
+import { classroomResponse, readChatFile } from './attachments.js';
 
 const view = Object.fromEntries(
   [...document.querySelectorAll('[id]')].map(element => [element.id, element]),
@@ -34,7 +36,7 @@ if (lightTheme) {
   }
   const menu = view['light-tools-menu'];
   for (const id of ['show-poll', 'show-raised-hands', 'show-breakouts',
-    'show-cloud', 'live-chat-export']) {
+    'show-cloud', 'allow-student-attachments', 'live-chat-export']) {
     menu.append(view[id]);
   }
   view['show-breakout-chat'].textContent = '小組聊天';
@@ -87,8 +89,9 @@ function configureChatExport(id) {
       const format = new Intl.DateTimeFormat('zh-TW', {
         dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Taipei', hourCycle: 'h23',
       });
-      const lines = messages.map(({ at, name, teacher, announcement, text }) =>
-        format.format(new Date(at)) + ' [' + (announcement ? '老師公告' : teacher ? '老師' : '學生') + '] ' + name + '：' + text);
+      const lines = messages.map(({ at, name, teacher, announcement, text, attachment }) =>
+        format.format(new Date(at)) + ' [' + (announcement ? '老師公告' : teacher ? '老師' : '學生') + '] ' + name + '：' + text +
+        (attachment ? `［附件：${attachment.filename}］` : ''));
       download(new Blob([title, '\r\n台灣時間\r\n\r\n', lines.join('\r\n\r\n')],
         { type: 'text/plain;charset=utf-8' }), title, '課堂留言.txt');
     } catch (error) {
@@ -152,6 +155,15 @@ function useClassroomTitle() {
 function configureTeacherTools(pollSupported = true) {
   configureChatExport('last-chat-export');
   if (!pollSupported) return;
+  for (const [id, kind] of [['prepare-cloud', 'word-cloud'], ['prepare-breakout', 'breakout']]) {
+    view[id].hidden = false;
+    view[id].onclick = () => openActivityDraft(view, kind, status);
+  }
+  if (document.documentElement.hasAttribute('data-cloud-classroom')) {
+    const history = view['show-class-history'];
+    history.hidden = false;
+    history.href = (apiPrefix || '/ntputec') + '/teacher/history';
+  }
   view['prepare-poll'].hidden = false;
   view['prepare-poll'].onclick = async () => {
     try {
@@ -483,6 +495,7 @@ async function receiveEvents(current) {
         }
         if (update.type === 'classroom') current.classroom?.render(update);
         if (update.type === 'class-chat') current.classroom?.messageReceived(update.message);
+        if (update.type === 'class-chat-attachment') current.classroom?.attachmentChanged(update.attachment);
         if (update.type === 'classroom-ended' && current.classroom) {
           showClassEnded(update.title);
           return;
@@ -547,7 +560,7 @@ async function enterRoom() {
       if (lesson.teacher) {
         current.recording = lessonRecording({
           title: lesson.title, status, button: view['record-lesson'], indicator: view['recording-indicator'],
-          compact: lightTheme,
+          compact: lightTheme, mp4Only: document.documentElement.hasAttribute('data-cloud-classroom'),
         });
         view['record-lesson'].hidden = false;
       }
@@ -557,6 +570,16 @@ async function enterRoom() {
       current.classroom = classroom({
         view, initial: lesson, report, status,
         post: (path, data) => post(path, { ...data, token }),
+        readFile: id => readChatFile(apiPrefix, { token }, id, events.signal),
+        uploadFile: async (message, file) => {
+          const response = await classroomResponse(await fetch(apiPrefix + '/class-chat-file', {
+            method: 'POST', body: file, signal: events.signal,
+            headers: { 'X-Classroom-Token': token, 'X-Chat-Message': encodeURIComponent(JSON.stringify({
+              ...message, filename: file.name, size: file.size,
+            })) },
+          }));
+          return response.json();
+        },
         onEnd: title => { if (session === current) showClassEnded(title); },
       });
       view['local-avatar'].textContent = Array.from(name)[0];

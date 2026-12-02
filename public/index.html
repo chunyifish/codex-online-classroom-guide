@@ -93,6 +93,9 @@
       </div>
       <div class="teacher-tools-actions">
         <button id="prepare-poll" type="button" hidden>準備單題投票</button>
+        <button id="prepare-cloud" type="button" aria-haspopup="dialog" hidden>準備文字雲</button>
+        <button id="prepare-breakout" type="button" aria-haspopup="dialog" hidden>準備分組討論</button>
+        <a id="show-class-history" class="control-button" href="/ntputec/teacher/history" hidden>課堂紀錄</a>
         <button id="last-chat-export" type="button" hidden>下載上次開課留言</button>
       </div>
       <p class="teacher-tools-note">課堂錄影會直接儲存在本機下載資料夾。</p>
@@ -147,6 +150,7 @@
           <button id="show-chat" aria-controls="chat-panel" aria-pressed="false">聊天室</button>
           <button id="show-poll" aria-controls="poll-panel" aria-pressed="false">單題投票</button>
           <button id="show-cloud" aria-controls="cloud-panel" aria-pressed="false" hidden>文字雲</button>
+          <button id="allow-student-attachments" type="button" aria-pressed="false" hidden>學生附件：關閉</button>
           <button id="live-chat-export" type="button" hidden>下載課堂留言</button>
         </div>
         <button id="light-tools" type="button" popovertarget="light-tools-menu" hidden>課堂工具</button>
@@ -257,6 +261,16 @@
               </label>
             </div>
             <label for="chat-text" class="sr-only">留言</label>
+            <div id="chat-file-tools" class="chat-file-tools" hidden>
+              <button id="choose-chat-file" type="button">附加檔案</button>
+              <input id="chat-file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.pptx,.xlsx" hidden>
+              <div id="chat-file-selection" hidden>
+                <img id="chat-file-preview" alt="" hidden>
+                <span id="chat-file-name"></span>
+                <button id="remove-chat-file" type="button">移除</button>
+              </div>
+              <small id="chat-file-status" role="status"></small>
+            </div>
             <div class="chat-input-row">
               <textarea id="chat-text" maxlength="500" rows="2" placeholder="輸入留言…（Enter 送出，Shift+Enter 換行）" required></textarea>
               <button id="send-chat" class="primary" type="submit">送出</button>
@@ -306,6 +320,24 @@
       </aside>
       </div>
     </section>
+    <dialog id="activity-draft" class="activity-panel teacher-dialog" aria-labelledby="activity-draft-title">
+      <form id="activity-draft-form">
+        <h2 id="activity-draft-title"></h2>
+        <label for="activity-draft-topic">題目</label>
+        <textarea id="activity-draft-topic" rows="3" required></textarea>
+        <fieldset id="breakout-draft-settings">
+          <legend>分組設定</legend>
+          <label>組數 <input id="draft-group-count" type="number" min="2" max="30" required></label>
+          <label>分鐘 <input id="draft-group-minutes" type="number" min="1" max="60" required></label>
+        </fieldset>
+        <p id="activity-draft-status" role="status"></p>
+        <div class="dialog-actions">
+          <button id="cancel-activity-draft" type="button">取消</button>
+          <button id="clear-activity-draft" type="button">清除草稿</button>
+          <button class="primary" type="submit">儲存草稿</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="poll-draft" class="activity-panel" aria-labelledby="draft-title">
       <form id="poll-draft-form">
         <h2 id="draft-title">單題投票草稿</h2>
