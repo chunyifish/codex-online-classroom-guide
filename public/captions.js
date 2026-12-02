@@ -87,26 +87,31 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
 
   function renderLines() {
     if (closed || !bar || !list) return;
-    const sorted = [...lines.values()].sort((a, b) => a.seq - b.seq).slice(-2);
-    if (mode === 'off' || !sorted.length) {
+    if (mode === 'off') {
       list.replaceChildren();
-      bar.hidden = !(teacher && capturing && mode !== 'off');
+      bar.hidden = true;
       return;
     }
-    list.replaceChildren(...sorted.map(entry => {
+    const allSorted = [...lines.values()].sort((a, b) => a.seq - b.seq);
+    const visible = (mode === 'zh'
+      ? allSorted.filter(entry => Boolean(entry.texts?.zh))
+      : allSorted.filter(entry => Boolean(entry.texts?.[mode]))
+    ).slice(-2);
+
+    if (!visible.length) {
+      list.replaceChildren();
+      bar.hidden = !(teacher && capturing);
+      return;
+    }
+
+    list.replaceChildren(...visible.map(entry => {
       const item = document.createElement('div');
       item.className = 'caption-line';
-      if (entry.interim) item.classList.add('is-interim');
-
-      const texts = entry.texts ?? {};
-      const primaryText = texts[mode] || texts.zh || '';
+      if (mode === 'zh' && entry.interim) item.classList.add('is-interim');
 
       const primaryEl = document.createElement('p');
       primaryEl.className = 'caption-primary';
-      if (mode !== 'zh' && !texts[mode] && texts.zh) {
-        primaryEl.classList.add('is-translating');
-      }
-      primaryEl.textContent = primaryText;
+      primaryEl.textContent = entry.texts[mode];
       item.append(primaryEl);
       return item;
     }));

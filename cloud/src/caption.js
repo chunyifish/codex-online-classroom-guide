@@ -122,13 +122,7 @@ export async function refineCaption(
     schemaProperties[code] = { type: 'STRING', description: LANGUAGE_NAMES[code] };
   }
 
-  const systemText = [
-    'You are a real-time classroom caption editor and translator.',
-    'Correct speech recognition errors (homophones, technical terms, punctuation) in Taiwan Traditional Chinese (zh) using the lesson title and recent context.',
-    'Translate the corrected sentence naturally and concisely into every requested language.',
-    'Preserve the speaker\'s meaning without adding explanations, commentary, or extra sentences.',
-    'Return ONLY a JSON object with the exact requested language keys.',
-  ].join(' ');
+  const systemText = 'Fix Taiwan Traditional Chinese ASR errors/punctuation (zh) using lessonTitle and recentContext, then translate concisely into all requested languages. Return ONLY JSON with the exact language keys.';
 
   const userPayload = {
     lessonTitle,
@@ -139,6 +133,7 @@ export async function refineCaption(
 
   const baseGenerationConfig = {
     temperature: 0.1,
+    maxOutputTokens: 300,
     responseMimeType: 'application/json',
     responseSchema: {
       type: 'OBJECT',
@@ -149,7 +144,7 @@ export async function refineCaption(
 
   const callModel = (model, useThinkingConfig) => {
     const generationConfig = useThinkingConfig
-      ? { ...baseGenerationConfig, thinkingConfig: { thinkingLevel: 'LOW' } }
+      ? { ...baseGenerationConfig, thinkingConfig: { thinkingLevel: 'LOW', includeThoughts: false } }
       : baseGenerationConfig;
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     return fetchImpl(endpoint, {

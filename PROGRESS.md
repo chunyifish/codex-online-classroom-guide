@@ -10,7 +10,7 @@
 - 已驗證：
   - `node --test cloud/test/classroom-hub.test.mjs` 全部通過 **10/10**（含 `refineCaption` 五語結構化回傳、金鑰換行清理、429 降級、草稿→原文定稿→五語精修、分組隔離與永久刪除清理）。
   - 本機 Workerd + 多視窗無頭 Edge 實測通過：10 種語言模式載入、學生無發送開關、草稿與定稿即時同步（無金鑰降級正常）、學生關閉與重啟字幕、教師關麥自動停音、課後「字幕逐字稿」頁籤與 TXT／SRT 匯出鈕驗證。
-- 已發布至 Cloudflare 正式站（Version ID `a8e07d95-d640-4ea5-bcc3-141b20413ce9`），預設改用 **`gemini-3.8-flash`**（搭配 `thinkingLevel: "LOW"`、自動備援 `gemini-3.1-flash-lite`／`gemini-flash-lite-latest`／`gemini-2.5-flash-lite`、過濾 `thought` 區段與教師異常狀態提示），並將字幕語言選單精簡為單獨各國語言（繁體中文、English、日本語、Tiếng Việt、ภาษาไทย、關閉字幕）。`GEMINI_API_KEY` 與其餘 5 組既有機密均已確認到位。
+- 已發布至 Cloudflare 正式站（Version ID `0ac02ff9-e6a4-4053-9045-6767d8841039`），採用 **`gemini-3.8-flash`** 最快低延遲設定（`thinkingLevel: "LOW"`、`includeThoughts: false`、精簡提示與輸出上限，搭配自動模型探測與備援）、於 `/class-caption` 直接 `await` 翻譯與異常提示；字幕語言選單為單獨五語＋關閉，選擇非中文語言時直接呈現目標語言譯文不再閃過中文草稿；並完成「課堂工具」彈出選單分區優化。`GEMINI_API_KEY` 與其餘 5 組既有機密均已確認到位，實機已驗證英文翻譯接通。
 
 ## 2026-12-02 聊天室上方「教師公告」列
 
