@@ -569,7 +569,7 @@ export class ClassroomHub {
       return jsonResponse(400, { error: '請確認附件檔名。' });
     }
     if (!Number.isInteger(size) || size < 1 || size > attachmentLimit) return jsonResponse(413, { error: '附件必須介於 1 位元組與 10 MB。' });
-    if ((data.announcement || data.pin) && !identity.teacher) return jsonResponse(403, { error: '只有開課教師可以發送公告。' });
+    if (data.announcement && !identity.teacher) return jsonResponse(403, { error: '只有開課教師可以發送公告。' });
     if (typeof data.text !== 'string' || data.text.trim().length > 500) return jsonResponse(400, { error: '留言最多 500 字。' });
     const owner = identity.attachmentOwner ??= crypto.randomUUID();
     const previous = getAttachment(this.sql, id);
@@ -634,6 +634,9 @@ export class ClassroomHub {
         const room = this.rooms.get(row.room);
         const message = room?.lesson.messages.find(message => message.id === row.id);
         if (message) message.attachment = attachment;
+        if (room?.lesson.pinnedAnnouncement?.id === row.id) {
+          room.lesson.pinnedAnnouncement = { ...room.lesson.pinnedAnnouncement, attachment };
+        }
         for (const recipient of room?.members ?? []) this.send(recipient, { type: 'class-chat-attachment', attachment });
         await this.scheduleAttachmentCleanup();
         return jsonResponse(200, attachment);
@@ -705,24 +708,18 @@ export class ClassroomHub {
         return jsonResponse(200, this.classroomSnapshot(member));
       }
       if (data.action === 'unpin') {
-        if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以管理置頂公告。' });
+        if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以管理教師公告。' });
         lesson.pinnedAnnouncement = null;
         lesson.version++;
         this.updateClassroom(room);
         return jsonResponse(200, this.classroomSnapshot(member));
       }
-      if (data.action === 'pin') {
-        if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以管理置頂公告。' });
-        const target = lesson.messages.find(message => message.id === data.messageId);
-        if (!target) return jsonResponse(404, { error: '找不到要置頂的訊息。' });
-        lesson.pinnedAnnouncement = { id: target.id, name: target.name, text: target.text, at: target.at };
-        lesson.version++;
-        this.updateClassroom(room);
-        return jsonResponse(200, this.classroomSnapshot(member));
+      if (data.action !== undefined) {
+        return jsonResponse(400, { error: '不支援這個聊天室操作。' });
       }
       const announcement = data.announcement === true;
-      if ((announcement || data.pin === true) && !identity.teacher) {
-        return jsonResponse(403, { error: '只有開課教師可以發送或置頂公告。' });
+      if (announcement && !identity.teacher) {
+        return jsonResponse(403, { error: '只有開課教師可以發送公告。' });
       }
       const text = typeof data.text === 'string' ? data.text.trim() : '';
       if ((!text && !attachment) || text.length > 500) return jsonResponse(400, { error: '請輸入 1 到 500 字的留言，或選擇附件。' });
@@ -759,8 +756,14 @@ export class ClassroomHub {
         if (queued.length >= CHAT_LIMIT) recipient.events.splice(recipient.events.indexOf(queued[0]), 1);
         this.send(recipient, { type: 'class-chat', message });
       }
-      if (announcement && data.pin !== false) {
-        lesson.pinnedAnnouncement = { id: message.id, name: message.name, text: message.text, at: message.at };
+      if (announcement) {
+        lesson.pinnedAnnouncement = {
+          id: message.id,
+          name: message.name,
+          text: message.text,
+          at: message.at,
+          ...(attachment ? { attachment } : {}),
+        };
         lesson.version++;
         this.updateClassroom(room);
       }

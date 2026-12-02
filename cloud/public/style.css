@@ -348,9 +348,6 @@ button:disabled { cursor: wait; opacity: .55; }
   flex: none;
 }
 .panel-header h2 { margin: 0; font-size: 1.08rem; }
-.chat-header-actions { display: flex; align-items: center; gap: .35rem; }
-#select-chat-pin { font-size: .82rem; padding: .3rem .55rem; }
-.chat-pin-guide { margin: 0; padding: .45rem .75rem; font-size: .85rem; color: var(--muted, #cedfe3); }
 .panel-close {
   min-height: 32px;
   width: 32px;
@@ -363,7 +360,9 @@ button:disabled { cursor: wait; opacity: .55; }
 }
 .pinned-announcement {
   flex: none;
-  padding: .7rem .95rem;
+  max-height: 14rem;
+  overflow-y: auto;
+  padding: .65rem .9rem;
   background: #2b291d;
   border-bottom: 1px solid #594e2c;
   border-inline-start: 4px solid #e6a939;
@@ -398,6 +397,66 @@ button:disabled { cursor: wait; opacity: .55; }
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.pinned-attachment { margin-top: .42rem; }
+.pinned-attachment-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem .55rem;
+  padding: .35rem .45rem;
+  border: 1px solid #594e2c;
+  border-radius: .5rem;
+  background: #232016;
+}
+.pinned-thumb-button {
+  flex: none;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid #6b5a29;
+  border-radius: .38rem;
+  background: #1a1810;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.pinned-thumb {
+  display: block;
+  width: 3.6rem;
+  height: 2.7rem;
+  object-fit: cover;
+}
+.pinned-thumb-fallback {
+  padding: .35rem .5rem;
+  font-size: .74rem;
+  color: #fde68a;
+}
+.pinned-attachment-info {
+  flex: 1 1 7rem;
+  min-width: 0;
+  display: grid;
+  gap: .08rem;
+}
+.pinned-attachment-name {
+  font-size: .8rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pinned-attachment-hint, .pinned-attachment-note, .pinned-attachment-status {
+  font-size: .72rem;
+  color: #cedfe3;
+}
+.pinned-attachment-status { flex-basis: 100%; }
+.pinned-attachment-status:empty { display: none; }
+.pinned-file-action {
+  min-height: 26px;
+  padding: .15rem .5rem;
+  font-size: .74rem;
+  border-radius: .4rem;
 }
 .chat-body {
   position: relative;
@@ -467,16 +526,6 @@ button:disabled { cursor: wait; opacity: .55; }
 .chat-badge-teacher { background: #1c4c43; color: #a2e8d0; }
 .chat-badge-announcement { background: #5a4618; color: #fde68a; }
 .chat-time { font-size: .74rem; color: #9bb1b8; font-variant-numeric: tabular-nums; }
-.chat-pin-action {
-  margin-inline-start: auto;
-  min-height: 24px;
-  padding: .1rem .45rem;
-  font-size: .72rem;
-  border-radius: .38rem;
-  background: transparent;
-  border-color: #577179;
-}
-.chat-pin-action:disabled { opacity: .6; cursor: default; }
 .chat-messages p { margin: .3rem 0 0; font-size: .92rem; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
 .chat-messages strong { color: #a2e8d0; }
 .chat-composer {
@@ -702,8 +751,14 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
   border-inline-start-color: #d97706;
 }
 .classroom-light .pinned-badge { background: #fef3c7; color: #92400e; }
-.classroom-light .pinned-unpin { border-color: #e6c678; color: #92400e; background: #fffdf7; }
-.classroom-light .pinned-unpin:hover { background: #fef3c7; }
+.classroom-light .pinned-unpin,
+.classroom-light .pinned-file-action { border-color: #e6c678; color: #92400e; background: #fffdf7; }
+.classroom-light .pinned-unpin:hover,
+.classroom-light .pinned-file-action:hover { background: #fef3c7; }
+.classroom-light .pinned-attachment-card { border-color: #f0dca8; background: #fffdf7; }
+.classroom-light .pinned-thumb-button { border-color: #e6c678; background: #fef9e7; }
+.classroom-light .pinned-thumb-fallback { color: #92400e; }
+.classroom-light :is(.pinned-attachment-hint, .pinned-attachment-note, .pinned-attachment-status) { color: var(--muted); }
 .classroom-light .chat-messages .chat-item { background: var(--workspace); border-color: #ece7f5; }
 .classroom-light .chat-messages .chat-item.is-teacher { background: #f3effc; border-color: #dfd6f5; }
 .classroom-light .chat-messages .chat-item.is-announcement {
@@ -713,8 +768,6 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
 }
 .classroom-light .chat-badge-teacher { background: var(--selected); color: var(--accent); }
 .classroom-light .chat-badge-announcement { background: #fef3c7; color: #92400e; }
-.classroom-light .chat-pin-action { border-color: #d7cfe6; color: var(--muted); background: var(--paper); }
-.classroom-light .chat-pin-action:hover:not(:disabled) { background: var(--selected); color: var(--accent); border-color: var(--accent); }
 .classroom-light .chat-composer { border-top-color: var(--line); background: var(--paper); }
 .classroom-light .announcement-toggle { border-color: #d2c9e3; color: var(--ink); background: var(--workspace); }
 .classroom-light .chat-composer.is-announcement-mode { background: #fffbf2 !important; border-top-color: #f0dca8; }

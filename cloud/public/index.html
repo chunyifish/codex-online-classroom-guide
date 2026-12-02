@@ -235,19 +235,16 @@
         <section id="chat-panel" aria-label="聊天室" hidden>
           <div class="panel-header">
             <h2>聊天室</h2>
-            <div class="chat-header-actions">
-              <button id="select-chat-pin" type="button" aria-expanded="false" aria-controls="chat-pin-guide chat-messages" hidden>選擇置頂</button>
-              <button id="close-chat" class="panel-close" type="button" aria-label="關閉聊天室">✕</button>
-            </div>
+            <button id="close-chat" class="panel-close" type="button" aria-label="關閉聊天室">✕</button>
           </div>
-          <p id="chat-pin-guide" class="chat-pin-guide" role="status" hidden>點選要置頂的一則留言。</p>
-          <div id="pinned-announcement" class="pinned-announcement" role="region" aria-label="置頂教師公告" hidden>
+          <div id="pinned-announcement" class="pinned-announcement" role="region" aria-label="教師公告" hidden>
             <div class="pinned-announcement-head">
-              <span class="pinned-badge">置頂公告</span>
+              <span class="pinned-badge">教師公告</span>
               <span id="pinned-announcement-meta" class="pinned-meta"></span>
-              <button id="unpin-announcement" class="pinned-unpin" type="button" hidden>取消置頂</button>
+              <button id="unpin-announcement" class="pinned-unpin" type="button" hidden>撤下公告</button>
             </div>
-            <p id="pinned-announcement-text" class="pinned-text"></p>
+            <p id="pinned-announcement-text" class="pinned-text" hidden></p>
+            <div id="pinned-announcement-attachment" class="pinned-attachment" hidden></div>
           </div>
           <div class="chat-body">
             <ul id="chat-messages" class="chat-messages" aria-label="課堂留言" role="log"></ul>
@@ -257,7 +254,7 @@
             <div id="chat-announcement-bar" class="chat-announcement-bar" hidden>
               <label class="announcement-toggle">
                 <input id="chat-as-announcement" type="checkbox">
-                <span>以教師公告發送並置頂</span>
+                <span>發布為教師公告</span>
               </label>
             </div>
             <label for="chat-text" class="sr-only">留言</label>

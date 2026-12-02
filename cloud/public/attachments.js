@@ -107,3 +107,97 @@ export function attachmentCard(attachment, { read, remove, changed, thumbnail = 
   card.append(actions, status);
   return card;
 }
+
+export function announcementAttachment(attachment, { read }) {
+  const card = document.createElement('div');
+  card.className = 'pinned-attachment-card';
+  card.dataset.attachment = attachment.id;
+  const expired = attachment.status === 'expired' || attachment.expiresAt <= Date.now();
+  const accessible = attachment.status === 'ready' && !expired;
+  if (!accessible) {
+    const note = document.createElement('small');
+    note.className = 'pinned-attachment-note';
+    note.textContent = `${attachment.filename} · ${attachment.status === 'removed' ? '附件已撤下' : '附件已到期'}`;
+    card.append(note);
+    return card;
+  }
+  const status = document.createElement('small');
+  status.className = 'pinned-attachment-status';
+  status.setAttribute('role', 'status');
+  const isImage = attachment.mime.startsWith('image/');
+  let loadedBlob = null;
+  if (isImage) {
+    const thumbButton = document.createElement('button');
+    thumbButton.type = 'button';
+    thumbButton.className = 'pinned-thumb-button';
+    thumbButton.setAttribute('aria-label', `放大圖片：${attachment.filename}`);
+    thumbButton.title = '點擊放大圖片';
+    const fallback = document.createElement('span');
+    fallback.className = 'pinned-thumb-fallback';
+    fallback.textContent = '放大圖片';
+    thumbButton.append(fallback);
+    thumbButton.onclick = async () => {
+      thumbButton.disabled = true;
+      status.textContent = '';
+      try {
+        const blob = loadedBlob ?? await read(attachment.id);
+        loadedBlob = blob;
+        previewImage(blob, attachment.filename);
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        thumbButton.disabled = false;
+      }
+    };
+    const observe = new IntersectionObserver(async entries => {
+      if (!card.isConnected) {
+        observe.disconnect();
+        return;
+      }
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observe.disconnect();
+      try {
+        const blob = await read(attachment.id);
+        if (!card.isConnected) return;
+        loadedBlob = blob;
+        const image = document.createElement('img');
+        image.className = 'pinned-thumb';
+        image.alt = attachment.filename;
+        const url = URL.createObjectURL(blob);
+        image.onload = image.onerror = () => URL.revokeObjectURL(url);
+        image.src = url;
+        thumbButton.replaceChildren(image);
+      } catch { /* Clicking the button can retry reading the attachment. */ }
+    });
+    observe.observe(card);
+    card.append(thumbButton);
+  }
+  const info = document.createElement('div');
+  info.className = 'pinned-attachment-info';
+  const name = document.createElement('span');
+  name.className = 'pinned-attachment-name';
+  name.textContent = attachment.filename;
+  const hint = document.createElement('small');
+  hint.className = 'pinned-attachment-hint';
+  hint.textContent = isImage ? `${fileSize(attachment.size)} · 點縮圖放大` : fileSize(attachment.size);
+  info.append(name, hint);
+  const downloadButton = document.createElement('button');
+  downloadButton.type = 'button';
+  downloadButton.className = 'pinned-file-action';
+  downloadButton.textContent = '下載';
+  downloadButton.onclick = async () => {
+    downloadButton.disabled = true;
+    status.textContent = '';
+    try {
+      const blob = loadedBlob ?? await read(attachment.id);
+      if (isImage) loadedBlob = blob;
+      saveFile(blob, attachment.filename);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      downloadButton.disabled = false;
+    }
+  };
+  card.append(info, downloadButton, status);
+  return card;
+}

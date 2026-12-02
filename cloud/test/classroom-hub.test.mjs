@@ -369,14 +369,21 @@ test('申請 TURN 憑證時清除 Key ID 和權杖尾端換行，並保留 JSON 
   assert.deepEqual(JSON.parse(options.body), { ttl: 86400 });
 });
 
-test('教師專屬公告與置頂權限驗證：學生無法發送或管理公告，晚進學生可看到置頂公告', async () => {
-  const { call } = createHarness();
+test('教師公告列權限、替換、帶圖附件、撤下、晚入班同步與課後紀錄驗證', async () => {
+  const objects = new Map();
+  const bucket = {
+    async put(key, bytes) { objects.set(key, bytes.slice()); return {}; },
+    async get(key) { return objects.has(key) ? { body: objects.get(key) } : null; },
+    async delete(key) { objects.delete(key); },
+  };
+  const { call, hub } = createHarness(bucket);
+  const origin = 'https://example.workers.dev';
   const teacher = (await call('/ntputec/enter', 'POST', {
     fixedTeacher: true, teacherCode: 'secret-pass', name: '李老師', title: '公告測試課',
   })).json;
   const student = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生甲' })).json;
 
-  // 學生不能發送教師公告或置頂
+  // 學生不能發送教師公告或撤下公告
   let res = await call('/ntputec/class-chat', 'POST', {
     token: student.token, id: crypto.randomUUID(), text: '冒充公告', announcement: true,
   });
@@ -387,46 +394,87 @@ test('教師專屬公告與置頂權限驗證：學生無法發送或管理公�
   });
   assert.equal(res.status, 403);
 
-  // 教師發送公告（預設同時置頂）
-  const annId = crypto.randomUUID();
+  // 教師發布第一則公告：自動顯示於聊天室最上方
+  const ann1Id = crypto.randomUUID();
   res = await call('/ntputec/class-chat', 'POST', {
-    token: teacher.token, id: annId, text: '簡報連結：https://example.edu.tw/slides', announcement: true, pin: true,
+    token: teacher.token, id: ann1Id, text: '第一則公告：https://example.edu.tw/slides', announcement: true,
   });
   assert.equal(res.status, 200);
-  assert.equal(res.json.pinnedAnnouncement.id, annId);
-  assert.equal(res.json.pinnedAnnouncement.text, '簡報連結：https://example.edu.tw/slides');
+  assert.equal(res.json.pinnedAnnouncement.id, ann1Id);
+  assert.equal(res.json.pinnedAnnouncement.text, '第一則公告：https://example.edu.tw/slides');
+  assert.equal(res.json.pinnedAnnouncement.attachment, undefined);
 
-  // 學生即時收到公告訊息與置頂狀態更新
+  // 學生即時收到公告訊息與上方公告列狀態
   const studentEvents = (await call('/ntputec/events', 'POST', { token: student.token })).json.events;
   const chatEvent = studentEvents.find(e => e.type === 'class-chat');
   const classroomEvent = studentEvents.find(e => e.type === 'classroom');
   assert.equal(chatEvent.message.announcement, true);
-  assert.equal(classroomEvent.pinnedAnnouncement.id, annId);
+  assert.equal(classroomEvent.pinnedAnnouncement.id, ann1Id);
 
-  // 晚進教室的學生一進入就看到置頂公告
+  // 學生送出一般留言：依時間排列，不會取代上方公告；也不支援手動置頂一般留言
+  const studentMsgId = crypto.randomUUID();
+  res = await call('/ntputec/class-chat', 'POST', {
+    token: student.token, id: studentMsgId, text: '老師好，已開啟簡報',
+  });
+  assert.equal(res.status, 200);
+  res = await call('/ntputec/class-chat', 'POST', { token: teacher.token, action: 'pin', messageId: studentMsgId });
+  assert.equal(res.status, 400);
+  res = await call('/ntputec/class-chat', 'POST', { token: student.token, action: 'pin', messageId: studentMsgId });
+  assert.equal(res.status, 400);
+
+  // 超過發言節流後，教師發布第二則帶圖公告：取代上方公告，並附帶圖片附件資訊
+  await new Promise(resolve => setTimeout(resolve, 420));
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZXDsAAAAASUVORK5CYII=', 'base64');
+  const ann2Id = crypto.randomUUID();
+  const uploadRes = await hub.fetch(new Request(origin + '/ntputec/class-chat-file', {
+    method: 'POST',
+    body: png,
+    headers: {
+      'X-Classroom-Token': teacher.token,
+      'X-Chat-Message': encodeURIComponent(JSON.stringify({
+        id: ann2Id, text: '第二則帶圖公告', filename: '示意圖.png', size: png.length, announcement: true,
+      })),
+    },
+  }));
+  assert.equal(uploadRes.status, 200);
+  const ann2Snapshot = await uploadRes.json();
+  assert.equal(ann2Snapshot.pinnedAnnouncement.id, ann2Id);
+  assert.equal(ann2Snapshot.pinnedAnnouncement.text, '第二則帶圖公告');
+  assert.equal(ann2Snapshot.pinnedAnnouncement.attachment.filename, '示意圖.png');
+  assert.equal(ann2Snapshot.pinnedAnnouncement.attachment.status, 'ready');
+
+  // 晚進教室的學生只會在上方看到最新公告（含附件），同時留言串依原時間保留舊公告與一般留言
   const lateStudent = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生乙' })).json;
-  assert.equal(lateStudent.classroom.pinnedAnnouncement.id, annId);
+  assert.equal(lateStudent.classroom.pinnedAnnouncement.id, ann2Id);
+  assert.equal(lateStudent.classroom.pinnedAnnouncement.attachment.id, ann2Id);
+  assert.deepEqual(lateStudent.classroom.messages.map(m => m.id), [ann1Id, studentMsgId, ann2Id]);
 
-  // 學生不能取消置頂，也不能重新置頂
-  res = await call('/ntputec/class-chat', 'POST', { token: student.token, action: 'pin', messageId: annId });
-  assert.equal(res.status, 403);
+  // 撤下公告附件後，晚入班快照的上方公告附件狀態同步變為 removed
+  res = await call('/ntputec/class-chat-file-remove', 'POST', { token: teacher.token, id: ann2Id });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.status, 'removed');
+  const lateStudentAfterRemove = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生丙' })).json;
+  assert.equal(lateStudentAfterRemove.classroom.pinnedAnnouncement.attachment.status, 'removed');
 
-  // 教師可以取消置頂，再重新置頂原訊息
+  // 教師可撤下上方公告；撤下後晚入班看不到上方公告列，但原時間軸留言仍在
   res = await call('/ntputec/class-chat', 'POST', { token: teacher.token, action: 'unpin' });
   assert.equal(res.status, 200);
   assert.equal(res.json.pinnedAnnouncement, null);
+  const lateAfterDismiss = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生丁' })).json;
+  assert.equal(lateAfterDismiss.classroom.pinnedAnnouncement, null);
+  assert.deepEqual(lateAfterDismiss.classroom.messages.map(m => m.id), [ann1Id, studentMsgId, ann2Id]);
 
-  res = await call('/ntputec/class-chat', 'POST', { token: teacher.token, action: 'pin', messageId: annId });
-  assert.equal(res.status, 200);
-  assert.equal(res.json.pinnedAnnouncement.id, annId);
-
-  // 匯出留言保留公告標記
-  const exported = await call('/ntputec/class-chat-export', 'POST', { room: teacher.room, resume: teacher.resume });
-  assert.equal(exported.status, 200);
-  assert.equal(exported.json.messages.length, 1);
-  assert.equal(exported.json.messages[0].announcement, true);
-
+  // 下課後匯出與課堂紀錄仍保留新舊公告標記與附件資訊
   await call('/ntputec/class-end', 'POST', { token: teacher.token });
+  const exported = await call('/ntputec/class-chat-export', 'POST', {
+    room: teacher.room, resume: teacher.resume, scope: 'history',
+  });
+  assert.equal(exported.status, 200);
+  assert.deepEqual(exported.json.messages.map(m => m.id), [ann1Id, studentMsgId, ann2Id]);
+  assert.equal(exported.json.messages[0].announcement, true);
+  assert.equal(exported.json.messages[1].announcement, undefined);
+  assert.equal(exported.json.messages[2].announcement, true);
+  assert.equal(exported.json.messages[2].attachment.filename, '示意圖.png');
 });
 
 test('全班聊天室附件具備教師控制、重試去重、歷史權限與撤下狀態', async () => {

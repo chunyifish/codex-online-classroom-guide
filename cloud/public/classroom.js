@@ -1,5 +1,5 @@
 import { readActivityDraft } from './teacher-tools.js';
-import { attachmentCard, fileSize } from './attachments.js';
+import { announcementAttachment, attachmentCard, fileSize } from './attachments.js';
 
 const draftKey = 'classroom-poll-draft';
 const pastedImageExtensions = new Map([
@@ -140,7 +140,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
   let restorePanel;
   let unread = 0;
   let chatRequest;
-  let selectingPin = false;
+  let renderedPinnedKey = null;
   let selectedFile;
   let selectedUrl;
   let displayedPoll;
@@ -184,9 +184,6 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
   view['cloud-topic'].value = '';
   view['cloud-word'].value = '';
   view['chat-messages'].replaceChildren();
-  view['select-chat-pin'].hidden = !teacher;
-  view['select-chat-pin'].disabled = true;
-  view['select-chat-pin'].onclick = () => selectPin(!selectingPin);
   if (view['chat-announcement-bar']) {
     view['chat-announcement-bar'].hidden = !teacher;
     view['chat-as-announcement'].checked = false;
@@ -195,9 +192,9 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
   function syncComposerMode() {
     const announcing = teacher && Boolean(view['chat-as-announcement']?.checked);
     view['chat-form'].classList.toggle('is-announcement-mode', announcing);
-    view['send-chat'].textContent = announcing ? '發送公告' : '送出';
+    view['send-chat'].textContent = announcing ? '發布公告' : '送出';
     view['chat-text'].placeholder = announcing
-      ? '輸入教師公告…（將醒目顯示並置頂於聊天室）'
+      ? '輸入教師公告…（發布後會顯示於聊天室最上方）'
       : '輸入留言…（Enter 送出，Shift+Enter 換行）';
   }
   syncComposerMode();
@@ -205,41 +202,51 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     view['chat-as-announcement'].onchange = syncComposerMode;
   }
 
-  function syncPinnedButtons() {
-    const pinnedId = current.pinnedAnnouncement?.id ?? null;
-    for (const button of view['chat-messages'].querySelectorAll('.chat-pin-action')) {
-      const isPinned = button.dataset.messageId === pinnedId;
-      button.textContent = isPinned ? '已置頂' : '置頂';
-      button.disabled = isPinned;
-      button.hidden = !selectingPin;
-    }
-  }
-
-  function selectPin(enabled) {
-    selectingPin = enabled;
-    const toggle = view['select-chat-pin'];
-    toggle.textContent = enabled ? '取消選擇' : '選擇置頂';
-    toggle.setAttribute('aria-expanded', String(enabled));
-    view['chat-pin-guide'].hidden = !enabled;
-    syncPinnedButtons();
+  function pinnedKey(pinned) {
+    if (!pinned) return '';
+    const attachment = pinned.attachment;
+    return [pinned.id, pinned.text, attachment?.id ?? '', attachment?.status ?? '', attachment?.expiresAt ?? ''].join('\0');
   }
 
   function renderPinnedAnnouncement(pinned) {
     const box = view['pinned-announcement'];
     if (!box) return;
+    const key = pinnedKey(pinned);
+    if (key === renderedPinnedKey) return;
+    renderedPinnedKey = key;
     box.hidden = !pinned;
+    const textEl = view['pinned-announcement-text'];
+    const attachmentEl = view['pinned-announcement-attachment'];
     if (!pinned) {
       view['pinned-announcement-meta'].textContent = '';
-      view['pinned-announcement-text'].replaceChildren();
+      textEl.replaceChildren();
+      textEl.hidden = true;
+      if (attachmentEl) {
+        attachmentEl.replaceChildren();
+        attachmentEl.hidden = true;
+      }
       view['unpin-announcement'].hidden = true;
-      syncPinnedButtons();
       return;
     }
     const time = formatChatTime(pinned.at);
     view['pinned-announcement-meta'].textContent = pinned.name + (time ? ' · ' + time : '');
-    appendLinkedText(view['pinned-announcement-text'], pinned.text);
+    if (pinned.text) {
+      appendLinkedText(textEl, pinned.text);
+      textEl.hidden = false;
+    } else {
+      textEl.replaceChildren();
+      textEl.hidden = true;
+    }
+    if (attachmentEl) {
+      attachmentEl.replaceChildren();
+      if (pinned.attachment) {
+        attachmentEl.append(announcementAttachment(pinned.attachment, { read: readFile }));
+        attachmentEl.hidden = false;
+      } else {
+        attachmentEl.hidden = true;
+      }
+    }
     view['unpin-announcement'].hidden = !teacher;
-    syncPinnedButtons();
   }
 
   function panelLabels() {
@@ -270,7 +277,6 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
 
   function showPanel(next) {
     panel = supported && !inBreakout ? next : null;
-    if (panel !== 'chat' && selectingPin) selectPin(false);
     view['lesson-activity'].hidden = !panel;
     view.meeting.classList.toggle('discussion-visible', Boolean(panel));
     view['chat-panel'].hidden = panel !== 'chat';
@@ -340,25 +346,6 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
       time.textContent = timeText;
       meta.append(time);
     }
-    if (teacher) {
-      const pinButton = document.createElement('button');
-      pinButton.type = 'button';
-      pinButton.className = 'chat-pin-action';
-      pinButton.dataset.messageId = message.id;
-      const isPinned = current.pinnedAnnouncement?.id === message.id;
-      pinButton.textContent = isPinned ? '已置頂' : '置頂';
-      pinButton.disabled = isPinned;
-      pinButton.hidden = !selectingPin;
-      pinButton.onclick = () => run(pinButton, async () => {
-        const result = await post('/class-chat', { action: 'pin', messageId: message.id });
-        if (closed) return;
-        selectPin(false);
-        if (result?.type === 'classroom') render(result);
-        if (panel === 'chat') view['select-chat-pin'].focus();
-      });
-      meta.append(pinButton);
-      view['select-chat-pin'].disabled = false;
-    }
     const text = document.createElement('p');
     text.className = 'chat-text';
     appendLinkedText(text, message.text);
@@ -380,6 +367,13 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     if (closed) return;
     const before = view['chat-messages'].querySelector(`[data-attachment="${CSS.escape(attachment.id)}"]`);
     before?.replaceWith(makeAttachment(attachment));
+    if (current.pinnedAnnouncement?.attachment?.id === attachment.id) {
+      current = {
+        ...current,
+        pinnedAnnouncement: { ...current.pinnedAnnouncement, attachment },
+      };
+      renderPinnedAnnouncement(current.pinnedAnnouncement);
+    }
   }
 
   function makeAttachment(attachment) {
@@ -637,7 +631,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
         id: crypto.randomUUID(),
         text,
         file: selectedFile,
-        ...(announcement ? { announcement: true, pin: true } : {}),
+        ...(announcement ? { announcement: true } : {}),
       };
     }
     run(view['send-chat'], async () => {
@@ -715,9 +709,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     },
     close() {
       closed = true;
-      selectPin(false);
-      view['select-chat-pin'].hidden = true;
-      view['select-chat-pin'].onclick = null;
+      renderedPinnedKey = null;
       chooseFile();
       view['allow-student-attachments'].hidden = true;
       layoutObserver.disconnect();
@@ -730,6 +722,10 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
       view['lesson-activity'].hidden = true;
       view['class-tools'].hidden = true;
       if (view['pinned-announcement']) view['pinned-announcement'].hidden = true;
+      if (view['pinned-announcement-attachment']) {
+        view['pinned-announcement-attachment'].replaceChildren();
+        view['pinned-announcement-attachment'].hidden = true;
+      }
       if (view['chat-announcement-bar']) {
         view['chat-announcement-bar'].hidden = true;
         view['chat-as-announcement'].checked = false;
