@@ -163,7 +163,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     roomHeading.prepend(brandHeader);
     view['invite-box'].before(view['group-settings']);
     view['light-tools'].hidden = false;
-    if (teacher) view['light-tools-menu'].prepend(view.leave);
+    if (teacher) (view['light-tools-footer'] ?? view['light-tools-menu']).append(view.leave);
     view['light-participants-toggle'].onclick = () => {
       const collapsed = view.meeting.classList.toggle('gallery-collapsed');
       view['light-participants-toggle'].setAttribute('aria-expanded', String(!collapsed));

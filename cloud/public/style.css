@@ -1043,18 +1043,84 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
   position: fixed;
   inset: auto 0 calc(var(--controls-height, 4rem) + .5rem);
   margin: 0 auto;
-  padding: .6rem;
-  width: min(24rem, calc(100% - 1rem));
-  max-height: 55dvh;
+  padding: .75rem;
+  width: min(25rem, calc(100% - 1rem));
+  max-height: 62dvh;
   overflow: auto;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: .4rem;
+  gap: .65rem;
   background: var(--paper);
   color: var(--ink);
   border: 1px solid var(--line);
-  border-radius: .8rem;
-  box-shadow: 0 .4rem 1.4rem #34274d24;
+  border-radius: .9rem;
+  box-shadow: 0 .5rem 1.6rem #34274d26;
+}
+.classroom-light #light-tools-menu .tools-group {
+  display: grid;
+  gap: .38rem;
+}
+.classroom-light #light-tools-menu .tools-group + .tools-group {
+  padding-top: .55rem;
+  border-top: 1px solid var(--line);
+}
+.classroom-light #light-tools-menu .tools-group:not(:has(.tools-group-grid > :not([hidden]))) {
+  display: none;
+}
+.classroom-light #light-tools-menu .tools-group-title {
+  margin: 0;
+  padding-inline: .15rem;
+  font-size: .74rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  color: var(--muted);
+}
+.classroom-light #light-tools-menu .tools-group-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .4rem;
+}
+.classroom-light #light-tools-menu .tools-group-grid:not(:has(> :not([hidden]) ~ :not([hidden]))) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.classroom-light #light-tools-menu .tools-group-grid > button {
+  min-height: 38px;
+  padding: .4rem .6rem;
+  font-size: .86rem;
+  border-radius: .55rem;
+}
+.classroom-light #light-tools-menu .caption-menu-language {
+  min-height: 38px;
+  padding: .25rem .45rem .25rem .6rem;
+  border: 1px solid #d2c9e3;
+  border-radius: .55rem;
+  background: var(--workspace);
+  font-size: .82rem;
+  font-weight: 600;
+  color: var(--ink);
+  gap: .35rem;
+}
+.classroom-light #light-tools-menu .caption-menu-language span { white-space: nowrap; color: var(--muted); font-size: .78rem; }
+.classroom-light #light-tools-menu .caption-menu-language select {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 28px;
+  padding: .15rem .35rem;
+  border-radius: .4rem;
+  font-size: .82rem;
+}
+.classroom-light #light-tools-menu .tools-group-footer {
+  padding-top: .55rem;
+  border-top: 1px solid var(--line);
+  display: grid;
+}
+.classroom-light #light-tools-menu .tools-group-footer:not(:has(> :not([hidden]))) {
+  display: none;
+}
+.classroom-light #light-tools-menu .tools-group-footer > button {
+  width: 100%;
+  min-height: 36px;
+  font-size: .85rem;
+  border-radius: .55rem;
 }
 .classroom-light .tile figcaption { color: #fff; }
 .classroom-light .classroom-active .group-grid .tile { max-width: 100%; }

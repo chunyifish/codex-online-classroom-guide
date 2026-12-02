@@ -133,7 +133,13 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
 
   function postCaption(payload) {
     if (closed) return;
-    send(payload).catch(() => { /* Transient network errors should not interrupt speech recognition. */ });
+    send(payload).then(result => {
+      if (closed || payload.kind !== 'final' || !result) return;
+      if (result.errorStatus && result.errorStatus !== 'missing-key') {
+        const detail = result.errorDetail ? `：${result.errorDetail}` : '';
+        status(`Gemini 翻譯失敗（${result.errorStatus}${detail}），目前顯示中文原文。`);
+      }
+    }).catch(() => { /* Transient network errors should not interrupt speech recognition. */ });
   }
 
   function flushInterim() {

@@ -714,7 +714,7 @@ export class ClassroomHub {
     }
   }
 
-  handleCaption(member, data) {
+  async handleCaption(member, data) {
     const { room, identity, mediaRoom } = member;
     const { lesson } = room;
     if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以發送即時字幕。' });
@@ -794,74 +794,84 @@ export class ClassroomHub {
     });
 
     const hasGeminiKey = Boolean(typeof this.env.GEMINI_API_KEY === 'string' && this.env.GEMINI_API_KEY.trim());
-    const canRefine = hasGeminiKey
-      && !isFillerCaption(text)
-      && lesson.captionInFlight < 2
-      && now >= (lesson.captionBackoffUntil ?? 0);
-
-    if (canRefine) {
-      lesson.captionInFlight++;
-      const refinement = Promise.resolve().then(async () => {
-        try {
-          const result = await this.refineCaption(this.env, {
-            lessonTitle: lesson.title,
-            recentContext: contextBefore.map(entry => entry.text),
-            rawText: text,
-            languages,
-            preferredModel: lesson.captionModel,
-          });
-          if (result?.rateLimited) {
-            lesson.captionBackoffUntil = Date.now() + 15000;
-            if (!lesson.closing) {
-              this.send(member, { type: 'caption-warning', message: 'Gemini 翻譯達到頻率上限（HTTP 429），暫時顯示中文原文。' });
-            }
-            return;
-          }
-          if (!result || result.fallback || !result.texts) {
-            if (!lesson.closing && result?.errorStatus && !lesson.captionWarningNotified) {
-              lesson.captionWarningNotified = true;
-              this.send(member, {
-                type: 'caption-warning',
-                message: `Gemini 翻譯暫時無法使用（狀態：${result.errorStatus}），目前已自動改用中文原文。`,
-              });
-            }
-            return;
-          }
-          if (result.model) lesson.captionModel = result.model;
-          lesson.captionWarningNotified = false;
-          if (result.texts.zh) contextEntry.text = result.texts.zh;
-          if (chatArchiveInfo(this.sql, room.id)) {
-            saveCaption(this.sql, room.id, {
-              id: data.id,
-              speaker: identity.name,
-              rawText: text,
-              texts: result.texts,
-              startedAt: meta.startedAt,
-              at: meta.at,
-            });
-          }
-          if (!lesson.closing) {
-            this.broadcastCaption(mediaRoom, {
-              type: 'caption',
-              id: data.id,
-              seq: meta.seq,
-              revision: 2,
-              speaker: identity.name,
-              interim: false,
-              refined: true,
-              texts: result.texts,
-              at: meta.at,
-            });
-          }
-        } catch { /* Fallback to the already-broadcast raw transcript. */ }
-        finally {
-          lesson.captionInFlight = Math.max(0, (lesson.captionInFlight ?? 1) - 1);
-        }
-      });
-      this.ctx.waitUntil?.(refinement);
+    if (!hasGeminiKey) {
+      return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq, refined: false, errorStatus: 'missing-key' });
+    }
+    if (isFillerCaption(text)) {
+      return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq, refined: false, skipped: 'filler' });
+    }
+    if (lesson.captionInFlight >= 2 || now < (lesson.captionBackoffUntil ?? 0)) {
+      return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq, refined: false, skipped: 'busy' });
     }
 
-    return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq });
+    lesson.captionInFlight++;
+    let result;
+    try {
+      result = await this.refineCaption(this.env, {
+        lessonTitle: lesson.title,
+        recentContext: contextBefore.map(entry => entry.text),
+        rawText: text,
+        languages,
+        preferredModel: lesson.captionModel,
+      });
+      if (result?.rateLimited) {
+        lesson.captionBackoffUntil = Date.now() + 15000;
+        if (!lesson.closing) {
+          this.send(member, { type: 'caption-warning', message: 'Gemini 翻譯達到頻率上限（HTTP 429），暫時顯示中文原文。' });
+        }
+      } else if (!result || result.fallback || !result.texts) {
+        if (!lesson.closing && result?.errorStatus) {
+          this.send(member, {
+            type: 'caption-warning',
+            message: `Gemini 翻譯失敗（${result.errorStatus}${result.errorDetail ? '：' + result.errorDetail : ''}），目前顯示中文原文。`,
+          });
+        }
+      } else {
+        if (result.model) lesson.captionModel = result.model;
+        if (result.texts.zh) contextEntry.text = result.texts.zh;
+        if (chatArchiveInfo(this.sql, room.id)) {
+          saveCaption(this.sql, room.id, {
+            id: data.id,
+            speaker: identity.name,
+            rawText: text,
+            texts: result.texts,
+            startedAt: meta.startedAt,
+            at: meta.at,
+          });
+        }
+        if (!lesson.closing) {
+          this.broadcastCaption(mediaRoom, {
+            type: 'caption',
+            id: data.id,
+            seq: meta.seq,
+            revision: 2,
+            speaker: identity.name,
+            interim: false,
+            refined: true,
+            texts: result.texts,
+            at: meta.at,
+          });
+        }
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown-error';
+      result = { fallback: true, errorStatus: 'exception', errorDetail: detail };
+      if (!lesson.closing) {
+        this.send(member, { type: 'caption-warning', message: `Gemini 翻譯例外（${detail}），目前顯示中文原文。` });
+      }
+    } finally {
+      lesson.captionInFlight = Math.max(0, (lesson.captionInFlight ?? 1) - 1);
+    }
+
+    return jsonResponse(200, {
+      ok: true,
+      id: data.id,
+      seq: meta.seq,
+      refined: Boolean(result && !result.fallback),
+      model: result?.model ?? null,
+      errorStatus: result?.errorStatus ?? null,
+      errorDetail: result?.errorDetail ?? null,
+    });
   }
 
   async handleClassroom(path, member, data, attachment) {

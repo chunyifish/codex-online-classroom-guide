@@ -671,14 +671,19 @@ test('refineCaption 清除金鑰換行、透過標頭送出並回傳五語校對
   assert.equal(noKey.fallback, true);
   assert.equal(noKey.texts.zh, '未設金鑰測試');
 
-  // 模型 404 時自動切換備援模型
-  let attempts = 0;
+  // 模型 404 時自動探測可用 Flash 模型並切換成功
+  const urls = [];
   const switched = await refineCaption(
     { GEMINI_API_KEY: 'key', GEMINI_CAPTION_MODEL: 'missing-model' },
     { rawText: '測試備援' },
     async url => {
-      attempts++;
+      urls.push(url);
       if (url.includes('missing-model')) return new Response('not found', { status: 404 });
+      if (url.includes('/v1beta/models?')) {
+        return new Response(JSON.stringify({
+          models: [{ name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] }],
+        }), { status: 200 });
+      }
       return new Response(JSON.stringify({
         candidates: [{ content: { parts: [{ text: JSON.stringify({
           zh: '測試備援。', en: 'Test fallback.', ja: 'テスト。', vi: 'Thử.', th: 'ทดสอบ',
@@ -686,7 +691,8 @@ test('refineCaption 清除金鑰換行、透過標頭送出並回傳五語校對
       }), { status: 200 });
     },
   );
-  assert.equal(attempts, 2);
+  assert.equal(urls.length, 3);
+  assert.ok(urls[1].includes('/v1beta/models?'));
   assert.equal(switched.fallback, false);
   assert.equal(switched.texts.en, 'Test fallback.');
   assert.equal(switched.model, 'gemini-3.8-flash');

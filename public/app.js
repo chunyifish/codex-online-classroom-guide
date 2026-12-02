@@ -35,10 +35,28 @@ if (lightTheme) {
     if (brandImage.complete && !brandImage.naturalWidth) showBrandFallback();
   }
   const menu = view['light-tools-menu'];
-  for (const id of ['show-poll', 'show-raised-hands', 'show-breakouts',
-    'show-cloud', 'toggle-captions', 'caption-language-wrap', 'allow-student-attachments', 'live-chat-export']) {
-    menu.append(view[id]);
+  const menuGroups = [
+    ['課堂互動', ['show-poll', 'show-cloud', 'show-breakouts', 'show-raised-hands']],
+    ['即時字幕', ['toggle-captions', 'caption-language-wrap']],
+    ['課堂管理', ['allow-student-attachments', 'live-chat-export']],
+  ];
+  for (const [heading, ids] of menuGroups) {
+    const group = document.createElement('div');
+    group.className = 'tools-group';
+    const title = document.createElement('p');
+    title.className = 'tools-group-title';
+    title.textContent = heading;
+    const grid = document.createElement('div');
+    grid.className = 'tools-group-grid';
+    for (const id of ids) grid.append(view[id]);
+    group.append(title, grid);
+    menu.append(group);
   }
+  const footer = document.createElement('div');
+  footer.id = 'light-tools-footer';
+  footer.className = 'tools-group-footer';
+  view['light-tools-footer'] = footer;
+  menu.append(footer);
   view['show-breakout-chat'].textContent = '小組聊天';
   view['show-breakout-chat'].setAttribute('aria-label', '小組聊天室');
 }

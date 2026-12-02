@@ -5,7 +5,9 @@ const FALLBACK_MODELS = [
   'gemini-3.8-flash',
   'gemini-3.1-flash-lite',
   'gemini-flash-lite-latest',
+  'gemini-flash-latest',
   'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
 ];
 
 const LANGUAGE_NAMES = {
@@ -17,6 +19,7 @@ const LANGUAGE_NAMES = {
 };
 
 const FILLER_ONLY_PATTERN = /^[\s\p{P}\p{S}嗯喔啊哦呃唉欸喂嘿哈呵呢吧呀嘛]+$/u;
+const EXCLUDED_MODEL_PATTERN = /(?:tts|image|audio|embed|live|computer-use|robotics|vision|learnlm|gemma|nano)/i;
 
 export function normalizeCaptionLanguages(languages) {
   if (!Array.isArray(languages) || !languages.length) return [...CAPTION_LANGUAGES];
@@ -51,6 +54,50 @@ function extractJsonText(payload) {
   return raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
 }
 
+async function readErrorSummary(response) {
+  const raw = await response.text().catch(() => '');
+  try {
+    const parsed = JSON.parse(raw);
+    const message = parsed?.error?.message;
+    if (typeof message === 'string' && message.trim()) return message.trim().slice(0, 160);
+  } catch { /* Fall back to raw text snippet. */ }
+  return raw.trim().slice(0, 160);
+}
+
+async function discoverFlashModels(apiKey, fetchImpl) {
+  try {
+    const response = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return [];
+    const data = await response.json();
+    const names = (data?.models ?? [])
+      .filter(model => Array.isArray(model.supportedGenerationMethods)
+        && model.supportedGenerationMethods.includes('generateContent'))
+      .map(model => String(model.name ?? '').replace(/^models\//, ''))
+      .filter(name => /gemini.*flash/i.test(name) && !EXCLUDED_MODEL_PATTERN.test(name));
+    // Prefer higher version numbers & non-preview flash models.
+    return [...new Set(names)].sort((a, b) => {
+      const score = name => {
+        if (name === 'gemini-3.8-flash') return 100;
+        if (name === 'gemini-3.1-flash-lite') return 95;
+        if (/^gemini-3\./.test(name) && !name.includes('preview')) return 90;
+        if (/^gemini-3/.test(name)) return 85;
+        if (name === 'gemini-flash-lite-latest') return 80;
+        if (name === 'gemini-flash-latest') return 75;
+        if (name === 'gemini-2.5-flash-lite') return 70;
+        if (name === 'gemini-2.5-flash') return 65;
+        return 50;
+      };
+      return score(b) - score(a);
+    });
+  } catch {
+    return [];
+  }
+}
+
 export async function refineCaption(
   env,
   { lessonTitle = '', recentContext = [], rawText, languages, preferredModel } = {},
@@ -61,11 +108,13 @@ export async function refineCaption(
   if (!cleanedRaw) return fallback;
 
   const apiKey = typeof env?.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
-  if (!apiKey) return { ...fallback, errorReason: 'missing-key' };
+  if (!apiKey) return { ...fallback, errorStatus: 'missing-key', errorDetail: '尚未設定 GEMINI_API_KEY' };
 
   const configuredModel = (typeof env?.GEMINI_CAPTION_MODEL === 'string' && env.GEMINI_CAPTION_MODEL.trim())
     || DEFAULT_CAPTION_MODEL;
-  const models = candidateModels(configuredModel, preferredModel);
+  const queue = candidateModels(configuredModel, preferredModel);
+  const tried = new Set();
+  let discovered = false;
   const targetLanguages = normalizeCaptionLanguages(languages);
 
   const schemaProperties = {};
@@ -98,36 +147,55 @@ export async function refineCaption(
     },
   };
 
+  const callModel = (model, useThinkingConfig) => {
+    const generationConfig = useThinkingConfig
+      ? { ...baseGenerationConfig, thinkingConfig: { thinkingLevel: 'LOW' } }
+      : baseGenerationConfig;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    return fetchImpl(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemText }] },
+        contents: [{ role: 'user', parts: [{ text: JSON.stringify(userPayload) }] }],
+        generationConfig,
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+  };
+
   let lastStatus = null;
   let lastDetail = '';
 
-  for (const model of models) {
+  while (queue.length && tried.size < 6) {
+    const model = queue.shift();
+    if (!model || tried.has(model)) continue;
+    tried.add(model);
+
     try {
-      const generationConfig = model.startsWith('gemini-3')
-        ? { ...baseGenerationConfig, thinkingConfig: { thinkingLevel: 'LOW' } }
-        : baseGenerationConfig;
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-      const response = await fetchImpl(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemText }] },
-          contents: [{ role: 'user', parts: [{ text: JSON.stringify(userPayload) }] }],
-          generationConfig,
-        }),
-        signal: AbortSignal.timeout(8000),
-      });
+      const wantsThinking = model.startsWith('gemini-3');
+      let response = await callModel(model, wantsThinking);
+      // If Gemini rejects thinkingConfig with HTTP 400, immediately retry the same model without thinkingConfig.
+      if (response.status === 400 && wantsThinking) {
+        response = await callModel(model, false);
+      }
 
       if (response.status === 429) {
-        return { ...fallback, rateLimited: true, errorStatus: 429, model };
+        return { ...fallback, rateLimited: true, errorStatus: 429, errorDetail: await readErrorSummary(response), model };
       }
       if (!response.ok) {
         lastStatus = response.status;
-        lastDetail = (await response.text().catch(() => '')).slice(0, 200);
-        // Try next fallback model on model-not-found or access-restricted status.
+        lastDetail = await readErrorSummary(response);
+        if ((response.status === 404 || response.status === 403) && !discovered) {
+          discovered = true;
+          const liveModels = await discoverFlashModels(apiKey, fetchImpl);
+          for (const live of liveModels.reverse()) {
+            if (!tried.has(live) && !queue.includes(live)) queue.unshift(live);
+          }
+        }
         if (response.status === 404 || response.status === 400 || response.status === 403) continue;
         return { ...fallback, errorStatus: lastStatus, errorDetail: lastDetail, model };
       }
@@ -160,6 +228,6 @@ export async function refineCaption(
     }
   }
 
-  console.error('Gemini caption refinement failed', { models, lastStatus, lastDetail });
+  console.error('Gemini caption refinement failed', { tried: [...tried], lastStatus, lastDetail });
   return { ...fallback, errorStatus: lastStatus, errorDetail: lastDetail };
 }
