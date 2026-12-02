@@ -251,28 +251,32 @@
             <p id="chat-empty" class="chat-empty">目前還沒有留言<br>歡迎在此提問或分享連結</p>
           </div>
           <form id="chat-form" class="chat-composer">
-            <div id="chat-announcement-bar" class="chat-announcement-bar" hidden>
-              <label class="announcement-toggle">
-                <input id="chat-as-announcement" type="checkbox">
-                <span>發布為教師公告</span>
-              </label>
-            </div>
-            <label for="chat-text" class="sr-only">留言</label>
-            <div id="chat-file-tools" class="chat-file-tools" hidden>
-              <button id="choose-chat-file" type="button">附加檔案</button>
-              <span class="chat-file-hint">也可在留言框貼上圖片</span>
-              <input id="chat-file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.pptx,.xlsx" hidden>
-              <div id="chat-file-selection" hidden>
+            <div class="chat-composer-box">
+              <div id="chat-file-selection" class="chat-file-selection" hidden>
                 <img id="chat-file-preview" alt="" hidden>
                 <span id="chat-file-name"></span>
-                <button id="remove-chat-file" type="button">移除</button>
+                <button id="remove-chat-file" type="button" aria-label="移除附件">✕</button>
               </div>
-              <small id="chat-file-status" role="status"></small>
+              <label for="chat-text" class="sr-only">留言</label>
+              <textarea id="chat-text" maxlength="500" rows="2" placeholder="輸入留言…（可貼圖片，Enter 送出）" required></textarea>
+              <div class="chat-composer-bar">
+                <div id="chat-file-tools" class="chat-file-tools" hidden>
+                  <button id="choose-chat-file" class="chat-tool-btn" type="button" title="附加檔案（也可在輸入框貼上圖片）">
+                    <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                    <span>附件</span>
+                  </button>
+                  <input id="chat-file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.pptx,.xlsx" hidden>
+                </div>
+                <div id="chat-announcement-bar" class="chat-announcement-bar" hidden>
+                  <label class="announcement-toggle">
+                    <input id="chat-as-announcement" type="checkbox">
+                    <span>教師公告</span>
+                  </label>
+                </div>
+                <button id="send-chat" class="primary chat-send-btn" type="submit">送出</button>
+              </div>
             </div>
-            <div class="chat-input-row">
-              <textarea id="chat-text" maxlength="500" rows="2" placeholder="輸入留言…（Enter 送出，Shift+Enter 換行）" required></textarea>
-              <button id="send-chat" class="primary" type="submit">送出</button>
-            </div>
+            <small id="chat-file-status" class="chat-file-status" role="status"></small>
           </form>
         </section>
         <section id="poll-panel" aria-label="單題投票" hidden>

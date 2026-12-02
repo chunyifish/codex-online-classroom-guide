@@ -194,8 +194,8 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     view['chat-form'].classList.toggle('is-announcement-mode', announcing);
     view['send-chat'].textContent = announcing ? '發布公告' : '送出';
     view['chat-text'].placeholder = announcing
-      ? '輸入教師公告…（發布後會顯示於聊天室最上方）'
-      : '輸入留言…（Enter 送出，Shift+Enter 換行）';
+      ? '輸入教師公告…（將顯示於聊天室最上方）'
+      : '輸入留言…（可貼圖片，Enter 送出）';
   }
   syncComposerMode();
   if (view['chat-as-announcement']) {
