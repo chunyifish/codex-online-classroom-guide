@@ -971,3 +971,103 @@ test('教師開課密碼可跨裝置列出所有歷史課堂，並以短期權�
 
   await call('/ntputec/class-end', 'POST', { token: lesson2.token });
 });
+
+test('Cloudflare SFU 支援教師獨立通道同時發布相機與共享教材，學生端雙通道訂閱', async () => {
+  const { call, rt } = createHarness();
+  const teacher = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '李老師', title: '雙軌教材課',
+  })).json;
+  const student = (await call('/ntputec/enter', 'POST', {
+    room: teacher.room, name: '學生甲',
+  })).json;
+
+  // 先清空初始事件
+  await call('/ntputec/events', 'POST', { token: student.token });
+
+  // 1. 教師發布相機與音訊（既有主通道）
+  const pubCam = await call('/ntputec/media', 'POST', {
+    token: teacher.token,
+    mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    kind: 'publish',
+    offer: { type: 'offer', sdp: 'v=0\r\nmock-cam-offer\r\n' },
+    mids: { audio: '0', video: '1' },
+  });
+  assert.equal(pubCam.status, 200);
+
+  // 2. 教師透過獨立共享通道發布教材（不影響主通道）
+  const pubShare = await call('/ntputec/media', 'POST', {
+    token: teacher.token,
+    mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    kind: 'publish-share',
+    offer: { type: 'offer', sdp: 'v=0\r\nmock-share-offer\r\n' },
+    mid: '0',
+  });
+  assert.equal(pubShare.status, 200);
+  assert.ok(pubShare.json.sessionId);
+
+  // 即使關相機只分享畫面，sharing 仍應維持 true（回歸驗證）
+  await call('/ntputec/media-state', 'POST', {
+    token: teacher.token,
+    mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    mic: true,
+    camera: false,
+    sharing: true,
+  });
+  const shareOnlyRoster = (await call('/ntputec/events', 'POST', { token: student.token })).json.events
+    .findLast(e => e.type === 'roster');
+  const teacherShareOnly = shareOnlyRoster.participants.find(p => p.id === teacher.classroom.breakout.mediaId);
+  assert.equal(teacherShareOnly.camera, false);
+  assert.equal(teacherShareOnly.sharing, true);
+  assert.equal(teacherShareOnly.sharePublished, true);
+  assert.equal(teacherShareOnly.sharePub, 1);
+
+  // 教師同時開相機＋分享畫面
+  await call('/ntputec/media-state', 'POST', {
+    token: teacher.token,
+    mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    mic: true,
+    camera: true,
+    sharing: true,
+  });
+
+  // 3. 學生同時透過主通道訂鏡頭＋聲音，透過獨立共享通道訂教材畫面
+  const subCam = await call('/ntputec/media', 'POST', {
+    token: student.token,
+    mediaEpoch: student.classroom.breakout.mediaEpoch,
+    kind: 'subscribe',
+    audio: [teacher.classroom.breakout.mediaId],
+    video: [teacher.classroom.breakout.mediaId],
+  });
+  assert.equal(subCam.status, 200);
+  assert.deepEqual(Object.values(subCam.json.trackMap).map(entry => entry.kind).sort(), ['audio', 'video']);
+
+  const subShare = await call('/ntputec/media', 'POST', {
+    token: student.token,
+    mediaEpoch: student.classroom.breakout.mediaEpoch,
+    kind: 'subscribe-share',
+    peer: teacher.classroom.breakout.mediaId,
+  });
+  assert.equal(subShare.status, 200);
+  assert.equal(subShare.json.peer, teacher.classroom.breakout.mediaId);
+  assert.ok(subShare.json.offer);
+
+  const subShareAns = await call('/ntputec/media', 'POST', {
+    token: student.token,
+    mediaEpoch: student.classroom.breakout.mediaEpoch,
+    kind: 'subscribe-share-answer',
+    sessionId: subShare.json.sessionId,
+    answer: { type: 'answer', sdp: 'v=0\r\nmock-share-answer\r\n' },
+  });
+  assert.equal(subShareAns.status, 200);
+
+  // 4. 教師停止分享後只關閉教材通道，不影響主相機通道
+  const unpubShare = await call('/ntputec/media', 'POST', {
+    token: teacher.token,
+    mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    kind: 'unpublish-share',
+  });
+  assert.equal(unpubShare.status, 200);
+  assert.ok(rt.closed.some(item => item.sessionId === pubShare.json.sessionId));
+
+  await call('/ntputec/class-end', 'POST', { token: teacher.token });
+});

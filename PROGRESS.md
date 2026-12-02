@@ -1,5 +1,38 @@
 # PROGRESS
 
+- **更新日期**：2026-12-02
+- **目前狀態**：本輪全部介面優化、課堂紀錄跨裝置查詢、短路徑轉址、新短網址正式站遷移與舊站清理、獨立專屬字幕帶（1A）、獨立共享教材＋老師鏡頭雙路視訊（2A）及 ICE-Lite 秒級連線加速均已完成，通過自動化測試 **12/12**、本機無頭 Edge 視覺驗收、正式站實機雙端驗收並已部署上線（Version ID `7cb5e94d-a5e7-445f-9256-c4fba10ca389`）。
+
+## 2026-12-02 專屬字幕帶（1A）、雙路視訊教材＋老師鏡頭（2A）與短網址正式站遷移
+
+- **獨立專屬字幕帶（方案 1A）**（`public/index.html`、`public/captions.js`、`public/classroom.js`、`public/style.css`、`cloud/public/group.js`，同步至 `cloud/public/`）：
+  - 將 `#caption-bar` 改為貼齊底部工具列正上方的滿寬專屬字幕帶，顯示最新 1 句（正中央置中對齊、最多 2 行、加寬減少折行），並將收音狀態徽章與語言下拉選單獨立靠右排在同一列。
+  - `classroom.js`（`fitShare`）、`group.js`（`refreshGallery`）與側欄 CSS 同步監聽並扣除 `--caption-height`，開啟字幕時簡報／視訊舞台自動微縮讓位，**100% 不遮擋簡報畫面**；關閉字幕後自動回復滿版。
+- **Cloudflare SFU 雙路視訊：共享教材＋老師鏡頭（方案 2A）**（`cloud/src/classroom-hub.js`、`cloud/public/group.js`、`public/app.js`）：
+  - 後端新增獨立的共享教材 SFU 發布／訂閱通道（`publish-share`／`unpublish-share`／`subscribe-share`／`subscribe-share-answer`／`unsubscribe-share`），與既有的相機＋音訊主通道完全分離（開關分享不中斷老師鏡頭與聲音），並修正 `member.sharing` 不再被相機關閉誤擋。
+  - 學生端大舞台以獨立 `remoteShareTile` 顯示共享教材（搬移 DOM 後主動 `video.play()`），老師個人卡片保留並置頂於右側參與者欄第一格（`order: -1`），同步顯示老師即時鏡頭或頭像。
+  - 針對 Cloudflare Realtime ICE-Lite 特性優化 `waitForIce`（取得首個 ICE 候選後 250ms 即送出 SDP，保底 1200ms；共享訂閱排程縮至 50ms），將分享畫面與影音連線建立時間從約 10 秒縮短至 1～2 秒。
+- **短網址正式站切換與舊站清理**：
+  - 使用者完成 Cloudflare 帳號子網域縮短並建立全新短名正式教室，完成 6 組機密設定與實機全功能驗證；已刪除舊版 `ntputec-online-classroom` Worker，保留共用私有 R2 儲存桶 `CHAT_ATTACHMENTS`。
+- **今日踩坑與解法紀錄（重要決策與理由）**：
+  1. **Cloudflare Static Assets 預設攔截根路徑 `GET /`**：新增 `/` → `/ntputec` 302 轉址後，線上打 `/` 仍被靜態資源層直接吐出 `200 index.html`；透過在 `wrangler.jsonc` 加入 `assets.run_worker_first: ["/"]` 並於 `worker.js` 同時支援 `GET`/`HEAD` 解決。
+  2. **單一 SFU PeerConnection 硬塞「相機＋螢幕分享」兩路視訊與空軌缺 `a=ssrc`**：預先建立無 track 的 `sendonly` transceiver 不會產生 `a=ssrc`，導致事後 `replaceTrack` 無法被 Cloudflare SFU 識別；加上單一 session 重建會干擾主相機連線，最終改採**獨立共享教材 SFU 通道**（`publish-share`／`subscribe-share`），1 軌進 1 軌出完全隔離、穩定零干擾。
+  3. **`/media-state` 舊防呆誤擋純分享**：原本 `member.sharing = member.camera && data.sharing === true` 會在未開相機時強制清掉 `sharing` 狀態；改為 `member.sharing = data.sharing === true` 並補入單元測試回歸保護。
+  4. **DOM 搬移 `<video>` 可能造成瀏覽器暫停播放**：學生端將 `remoteShareTile` 移入 `#share-stage` 後主動補呼叫 `video.play().catch(() => {})`。
+  5. **`waitForIce` 等滿 4.5 秒導致共享延遲高達 ~10 秒**：透過 `wrangler tail` 即時日誌抓出師生兩端各枯等 4500ms ICE gathering timeout；利用 Cloudflare SFU 為 ICE-Lite 特性，收到首個候選後 250ms 即送出 SDP（保底 1200ms），連線速度縮短為 1～2 秒。
+  6. **部署避免覆寫正式站私有綁定**：因公開版 `wrangler.jsonc` 不含正式站 Worker 名稱、R2 bucket 名稱與品牌變數，部署前必先以 `wrangler versions view` 核對既有綁定與 6 組 Secrets，並以 `.wrangler/tmp/` 暫存設定部署後即刪，維持公開儲存庫乾淨無私有設定。
+- **已驗證與仍需人工確認區分**：
+  - **已驗證（自動化單元測試）**：`npm --prefix cloud run sync-public` 與 `npm --prefix cloud test` 全部通過 **12/12**（含獨立共享通道發布／訂閱／釋放、無相機純分享狀態、跨裝置課堂紀錄權杖、短路徑轉址、即時字幕與教師公告）。
+  - **已驗證（本機瀏覽器預覽）**：本機無頭 Edge（1280×760）確認浮動狀態 Toast 3.5 秒淡出、頂部列小綠點、課堂紀錄頁 7+ 筆獨立捲動與跨裝置密碼解鎖，以及專屬字幕帶置中（高 54px、與教材舞台重疊 0px）。
+  - **已驗證（正式站實機雙端驗收）**：使用者於新版短網址正式站（Version ID `7cb5e94d-a5e7-445f-9256-c4fba10ca389`）實測確認字幕、聊天室、專屬置中字幕帶、共享教材大畫面＋右側首格老師鏡頭、以及 ICE 加速後秒出速度均正常。
+  - **仍需人工確認（未完成）**：正式教室日／越／泰翻譯與課後 SRT／TXT 匯出實測；以及正式跨網路多人（電腦＋行動網路手機）之多人雙向影音、分組討論與留言／附件匯出實測紀錄。
+- **未完成工作、已知問題與下次開工建議**：
+  - **未完成工作**：上述跨網路多人試教驗收（P0）與多語（日／越／泰）實機驗證。
+  - **已知問題**：本機若需重新登入 Wrangler，須於系統 PowerShell 搭配 Edge／Chrome 執行 `wrangler login`（避免內建 webview 授權回呼卡住）。
+  - **待確認事項**：目前無待決定事項。
+  - **下次開工第一個具體動作**：以教師電腦搭配行動網路手機於正式短網址教室執行一次完整試教流程（日／越／泰即時字幕切換、多人雙向影音、分組討論、聊天室圖片上傳與課後 SRT／TXT／附件匯出），並將實測結果回填至本檔與 `TODO.md`。
+  - **驗收方式**：確認跨網路音訊、視訊、教材與老師鏡頭雙軌、分組切換與課後課堂紀錄（含跨裝置密碼載入與檔案匯出）均無異常。
+
 ## 2026-12-02 短路徑轉址、上課中浮動狀態提示與跨裝置課堂紀錄頁
 
 - **短路徑轉址與精簡入班連結（方案 3）**（`cloud/src/worker.js`、`cloud/wrangler.jsonc`、`public/app.js`，同步至 `cloud/public/`）：

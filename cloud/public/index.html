@@ -176,11 +176,13 @@
       <p id="reaction-feedback" role="status" hidden></p>
       <div id="floating-reactions" aria-hidden="true"></div>
       <section id="caption-bar" class="caption-bar" aria-label="即時字幕" aria-live="polite" hidden>
-        <div class="caption-bar-head">
-          <span id="caption-live-badge" class="caption-live-badge" hidden></span>
-          <select id="caption-bar-language" class="caption-bar-language" aria-label="切換字幕顯示語言"></select>
+        <div class="caption-bar-inner">
+          <div id="caption-lines" class="caption-lines"></div>
+          <div class="caption-bar-head">
+            <span id="caption-live-badge" class="caption-live-badge" hidden></span>
+            <select id="caption-bar-language" class="caption-bar-language" aria-label="切換字幕顯示語言"></select>
+          </div>
         </div>
-        <div id="caption-lines" class="caption-lines"></div>
       </section>
       <div class="lesson-layout">
       <div class="media-area">

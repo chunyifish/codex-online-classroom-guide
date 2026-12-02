@@ -293,8 +293,12 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
   }
 
   function fitShare() {
-    const bottom = controls.getBoundingClientRect().top;
+    const captionBar = view['caption-bar'];
+    const captionVisible = Boolean(captionBar && !captionBar.hidden && captionBar.offsetHeight > 0);
+    const captionHeight = captionVisible ? captionBar.offsetHeight : 0;
+    const bottom = captionVisible ? captionBar.getBoundingClientRect().top : controls.getBoundingClientRect().top;
     view.meeting.style.setProperty('--controls-height', controls.offsetHeight + 'px');
+    view.meeting.style.setProperty('--caption-height', captionHeight + 'px');
     if (!material || !bottom) return;
     const stageBounds = stage.getBoundingClientRect();
     const top = Math.max(0, stageBounds.top);
@@ -309,7 +313,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
 
   const layoutObserver = new ResizeObserver(fitShare);
   for (const element of [controls, roomHeading, brandHeader,
-    view['breakout-summary'], gallery]) layoutObserver.observe(element);
+    view['breakout-summary'], gallery, view['caption-bar']].filter(Boolean)) layoutObserver.observe(element);
   window.addEventListener('resize', fitShare);
   window.visualViewport?.addEventListener('resize', fitShare);
 
@@ -716,6 +720,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
       window.removeEventListener('resize', fitShare);
       window.visualViewport?.removeEventListener('resize', fitShare);
       view.meeting.style.removeProperty('--controls-height');
+      view.meeting.style.removeProperty('--caption-height');
       view.meeting.style.removeProperty('--share-height');
       stage.style.removeProperty('--share-height');
       gallery.removeAttribute('tabindex');

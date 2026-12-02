@@ -84,7 +84,7 @@ export class ClassroomHub {
       host: room.host,
       active: room.active,
       participants: [...room.members].map(({
-        id, mediaId, name, mic, camera, sharing, identity, handRaisedAt, sfuPublish,
+        id, mediaId, name, mic, camera, sharing, identity, handRaisedAt, sfuPublish, sfuSharePublish, sfuShareVersion,
       }) => ({
         id: mediaId ?? id,
         name,
@@ -92,6 +92,8 @@ export class ClassroomHub {
         camera,
         sharing,
         published: Boolean(sfuPublish?.sessionId),
+        sharePublished: Boolean(sfuSharePublish?.sessionId),
+        sharePub: sfuShareVersion ?? 0,
         ...(identity && { handRaisedAt: handRaisedAt ?? null }),
       })),
     };
@@ -170,11 +172,18 @@ export class ClassroomHub {
 
   closeMemberMedia(member) {
     const pub = member.sfuPublish;
+    const sharePub = member.sfuSharePublish;
     member.sfuPublish = null;
+    member.sfuSharePublish = null;
     member.sfuSubscribe = null;
+    member.sfuShareSubscribe = null;
     if (pub?.sessionId) {
       const mids = [pub.audioMid, pub.videoMid].filter(Boolean);
       this.rt.closeRealtimeTracks(this.env, pub.sessionId, mids, true).catch(() => {});
+    }
+    if (sharePub?.sessionId) {
+      const mids = [sharePub.shareMid].filter(Boolean);
+      this.rt.closeRealtimeTracks(this.env, sharePub.sessionId, mids, true).catch(() => {});
     }
   }
 
@@ -1075,7 +1084,7 @@ export class ClassroomHub {
       }
       member.mic = data.mic === true && !member.moderated && !member.moderating;
       member.camera = data.camera === true;
-      member.sharing = member.camera && data.sharing === true;
+      member.sharing = data.sharing === true;
       this.publishRoster(room);
       return jsonResponse(200, {});
     }
@@ -1109,6 +1118,97 @@ export class ClassroomHub {
         return jsonResponse(200, { ok: true });
       } catch {
         return jsonResponse(502, { error: '暫時無法完成影音訂閱協商。' });
+      }
+    }
+    if (path === '/media' && data.kind === 'publish-share') {
+      if (data.offer?.type !== 'offer' || typeof data.offer.sdp !== 'string') {
+        return jsonResponse(400, { error: '無效的共享畫面發布請求。' });
+      }
+      const shareMid = typeof data.mid === 'string' && data.mid ? data.mid : '0';
+      const shareTrack = `${id}-share`;
+      try {
+        const oldShare = member.sfuSharePublish;
+        const sessionId = await this.rt.createRealtimeSession(this.env);
+        const result = await this.rt.publishRealtimeTracks(this.env, sessionId, data.offer, [
+          { location: 'local', mid: shareMid, trackName: shareTrack },
+        ]);
+        const trackErr = (result.tracks ?? []).find(t => t.errorCode);
+        if (trackErr) {
+          throw new Error(`Cloudflare Realtime share publish error: ${trackErr.errorCode} ${trackErr.errorDescription ?? ''}`);
+        }
+        if (!current()) {
+          this.rt.closeRealtimeTracks(this.env, sessionId, [shareMid], true).catch(() => {});
+          return jsonResponse(409, { error: '參與者已離開房間。' });
+        }
+        if (oldShare?.sessionId && oldShare.sessionId !== sessionId) {
+          this.rt.closeRealtimeTracks(this.env, oldShare.sessionId, [oldShare.shareMid], true).catch(() => {});
+        }
+        member.sfuSharePublish = { sessionId, shareTrack, shareMid };
+        member.sfuShareVersion = (member.sfuShareVersion ?? 0) + 1;
+        this.publishRoster(room);
+        return jsonResponse(200, { answer: result.sessionDescription, sessionId });
+      } catch (error) {
+        console.error('publish-share failed:', error?.message ?? error);
+        return jsonResponse(502, { error: '暫時無法發送共享畫面至雲端影音伺服器。' });
+      }
+    }
+    if (path === '/media' && data.kind === 'unpublish-share') {
+      const oldShare = member.sfuSharePublish;
+      member.sfuSharePublish = null;
+      if (oldShare?.sessionId) {
+        this.rt.closeRealtimeTracks(this.env, oldShare.sessionId, [oldShare.shareMid], true).catch(() => {});
+      }
+      this.publishRoster(room);
+      return jsonResponse(200, { ok: true });
+    }
+    if (path === '/media' && data.kind === 'unsubscribe-share') {
+      member.sfuShareSubscribe = null;
+      return jsonResponse(200, {});
+    }
+    if (path === '/media' && data.kind === 'subscribe-share-answer') {
+      if (typeof data.sessionId !== 'string' || !data.sessionId ||
+          data.answer?.type !== 'answer' || typeof data.answer.sdp !== 'string') {
+        return jsonResponse(400, { error: '無效的共享畫面訂閱回應。' });
+      }
+      if (member.sfuShareSubscribe?.sessionId !== data.sessionId) {
+        return jsonResponse(409, { error: '共享畫面訂閱已更新，請重試。' });
+      }
+      try {
+        await this.rt.renegotiateRealtimeSession(this.env, data.sessionId, data.answer);
+        if (!current()) return jsonResponse(409, { error: '參與者已離開房間。' });
+        return jsonResponse(200, { ok: true });
+      } catch (error) {
+        console.error('subscribe-share-answer failed:', error?.message ?? error);
+        return jsonResponse(502, { error: '暫時無法完成共享畫面訂閱協商。' });
+      }
+    }
+    if (path === '/media' && data.kind === 'subscribe-share') {
+      const peerId = typeof data.peer === 'string' ? data.peer : '';
+      const target = [...room.members].find(other => other !== member && (other.mediaId ?? other.id) === peerId && other.sfuSharePublish?.sessionId);
+      if (!target) {
+        member.sfuShareSubscribe = null;
+        return jsonResponse(200, { empty: true });
+      }
+      try {
+        const pub = target.sfuSharePublish;
+        const sessionId = await this.rt.createRealtimeSession(this.env);
+        const result = await this.rt.subscribeRealtimeTracks(this.env, sessionId, [
+          { location: 'remote', sessionId: pub.sessionId, trackName: pub.shareTrack },
+        ]);
+        const trackErr = (result.tracks ?? []).find(t => t.errorCode);
+        if (trackErr) {
+          throw new Error(`Cloudflare Realtime share subscribe error: ${trackErr.errorCode} ${trackErr.errorDescription ?? ''}`);
+        }
+        if (!current()) return jsonResponse(409, { error: '參與者已離開房間。' });
+        member.sfuShareSubscribe = { sessionId, peer: peerId };
+        return jsonResponse(200, {
+          sessionId,
+          offer: result.sessionDescription,
+          peer: peerId,
+        });
+      } catch (error) {
+        console.error('subscribe-share failed:', error?.message ?? error);
+        return jsonResponse(502, { error: '暫時無法訂閱共享畫面。' });
       }
     }
     if (path === '/media' && data.kind === 'publish') {

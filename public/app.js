@@ -862,6 +862,7 @@ function updateMaterial() {
     previous.classList.remove('shared-content');
     if (document.fullscreenElement === previous) document.exitFullscreen().catch(report);
     if (previous === view['local-tile']) grid.prepend(previous);
+    else if (previous.dataset.remoteShare) previous.remove();
     else grid.append(previous);
   }
   if (next && next !== previous) {
@@ -899,7 +900,12 @@ function updateMicCheck() {
 
 async function syncTracks() {
   const tracks = { audio: devices.mic, video: devices.share || devices.camera };
-  if (session?.group) return session.group.devices(tracks.audio, tracks.video, Boolean(devices.share));
+  if (session?.group) {
+    return session.group.devices(tracks.audio, tracks.video, Boolean(devices.share), {
+      camera: devices.camera,
+      share: devices.share,
+    });
+  }
   if (!connection) return;
   await Promise.all(connection.pc.getTransceivers().map(({ sender, receiver }) =>
     sender.replaceTrack(tracks[receiver.track.kind]),

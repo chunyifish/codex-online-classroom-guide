@@ -85,22 +85,37 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
     }
   }
 
+  function notifyLayout() {
+    window.dispatchEvent(new Event('resize'));
+  }
+
   function renderLines() {
     if (closed || !bar || !list) return;
+    const wasHidden = bar.hidden;
     if (mode === 'off') {
       list.replaceChildren();
       bar.hidden = true;
+      if (!wasHidden) notifyLayout();
       return;
     }
     const allSorted = [...lines.values()].sort((a, b) => a.seq - b.seq);
     const visible = (mode === 'zh'
       ? allSorted.filter(entry => Boolean(entry.texts?.zh))
       : allSorted.filter(entry => Boolean(entry.texts?.[mode]))
-    ).slice(-2);
+    ).slice(-1);
 
     if (!visible.length) {
-      list.replaceChildren();
-      bar.hidden = !(teacher && capturing);
+      if (teacher && capturing) {
+        const hint = document.createElement('p');
+        hint.className = 'caption-placeholder';
+        hint.textContent = micActive ? '即時字幕收音中，說話後會顯示於此…' : '即時字幕已啟用，開啟麥克風後開始辨識…';
+        list.replaceChildren(hint);
+        bar.hidden = false;
+      } else {
+        list.replaceChildren();
+        bar.hidden = true;
+      }
+      if (wasHidden !== bar.hidden) notifyLayout();
       return;
     }
 
@@ -116,6 +131,7 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
       return item;
     }));
     bar.hidden = false;
+    if (wasHidden !== bar.hidden) notifyLayout();
   }
 
   function scheduleFade() {
@@ -334,6 +350,7 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
       if (closed || micActive === Boolean(active)) return;
       micActive = Boolean(active);
       syncToggleLabel();
+      renderLines();
       if (capturing) {
         if (micActive) startRecognition();
         else stopRecognition();
