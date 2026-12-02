@@ -26,8 +26,8 @@
 
 ### 必要後續
 - [x] 實作教師公告列與精簡一體式聊天輸入盒，並發布至 Cloudflare 與推送 GitHub。
-- [x] 實作即時字幕（Web Speech API + Gemini 中／英／日／越／泰五語校對翻譯）與課後「字幕逐字稿」TXT／SRT 匯出，完成 10/10 自動測試、Edge 多分頁實測並發布至 Cloudflare（`6002b55e`）。
-- [ ] 於本機 PowerShell 設定 `GEMINI_API_KEY` Secret，並在正式教室實測即時字幕與五語翻譯。
+- [x] 實作即時字幕（Web Speech API + `gemini-3.8-flash` 中／英／日／越／泰五語校對翻譯，非中文直接顯示譯文）、課堂工具分區選單與課後「字幕逐字稿」TXT／SRT 匯出，完成 10/10 自動測試、Edge 多分頁實測、`GEMINI_API_KEY` 設定與正式站英文接通驗證，發布至 Cloudflare（`0ac02ff9`）。
+- [ ] 在正式教室進一步實測日／越／泰翻譯與下課後 SRT／TXT 匯出。
 - [ ] **P0（實體跨網路多人驗收）**：於實際試教時記錄教師電腦與行動網路手機之多人雙向影音、分組討論與留言匯出實測結果並回填至 `PROGRESS.md`
 
 ### 選做事項
