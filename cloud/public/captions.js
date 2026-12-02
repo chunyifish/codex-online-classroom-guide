@@ -6,10 +6,6 @@ export const CAPTION_MODES = [
   ['ja', '日本語'],
   ['vi', 'Tiếng Việt'],
   ['th', 'ภาษาไทย'],
-  ['zh-en', '中英雙語'],
-  ['zh-ja', '中日雙語'],
-  ['zh-vi', '中越雙語'],
-  ['zh-th', '中泰雙語'],
   ['off', '關閉字幕'],
 ];
 
@@ -21,7 +17,12 @@ const FADE_AFTER_MS = 10000;
 function readSavedMode() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    return VALID_MODES.has(saved) ? saved : 'zh';
+    if (VALID_MODES.has(saved)) return saved;
+    if (typeof saved === 'string' && saved.startsWith('zh-')) {
+      const target = saved.slice(3);
+      if (VALID_MODES.has(target)) return target;
+    }
+    return 'zh';
   } catch {
     return 'zh';
   }
@@ -92,32 +93,21 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
       bar.hidden = !(teacher && capturing && mode !== 'off');
       return;
     }
-    const bilingual = mode.includes('-');
-    const [primaryLang, secondaryLang] = bilingual ? mode.split('-') : [mode, null];
-
     list.replaceChildren(...sorted.map(entry => {
       const item = document.createElement('div');
       item.className = 'caption-line';
       if (entry.interim) item.classList.add('is-interim');
 
       const texts = entry.texts ?? {};
-      const primaryText = texts[primaryLang] || texts.zh || '';
-      const secondaryText = secondaryLang ? (texts[secondaryLang] || '') : '';
+      const primaryText = texts[mode] || texts.zh || '';
 
       const primaryEl = document.createElement('p');
       primaryEl.className = 'caption-primary';
-      if (!bilingual && primaryLang !== 'zh' && !texts[primaryLang] && texts.zh) {
+      if (mode !== 'zh' && !texts[mode] && texts.zh) {
         primaryEl.classList.add('is-translating');
       }
       primaryEl.textContent = primaryText;
       item.append(primaryEl);
-
-      if (secondaryText && secondaryText !== primaryText) {
-        const secondaryEl = document.createElement('p');
-        secondaryEl.className = 'caption-secondary';
-        secondaryEl.textContent = secondaryText;
-        item.append(secondaryEl);
-      }
       return item;
     }));
     bar.hidden = false;

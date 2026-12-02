@@ -1,5 +1,13 @@
 export const CAPTION_LANGUAGES = ['zh', 'en', 'ja', 'vi', 'th'];
 
+export const DEFAULT_CAPTION_MODEL = 'gemini-3.8-flash';
+const FALLBACK_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-2.5-flash-lite',
+];
+
 const LANGUAGE_NAMES = {
   zh: 'Traditional Chinese (Taiwan usage, 臺灣繁體中文)',
   en: 'English',
@@ -22,16 +30,42 @@ export function isFillerCaption(text) {
   return !trimmed || FILLER_ONLY_PATTERN.test(trimmed);
 }
 
-export async function refineCaption(env, { lessonTitle = '', recentContext = [], rawText, languages } = {}, fetchImpl = fetch) {
+function candidateModels(configured, preferred) {
+  const list = [];
+  for (const name of [preferred, configured, ...FALLBACK_MODELS]) {
+    const cleaned = typeof name === 'string' ? name.trim() : '';
+    if (cleaned && !list.includes(cleaned)) list.push(cleaned);
+  }
+  return list;
+}
+
+function extractJsonText(payload) {
+  const parts = payload?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  const visible = parts
+    .filter(part => part && part.thought !== true && typeof part.text === 'string')
+    .map(part => part.text)
+    .join('')
+    .trim();
+  const raw = visible || parts.map(part => (typeof part?.text === 'string' ? part.text : '')).join('').trim();
+  return raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+}
+
+export async function refineCaption(
+  env,
+  { lessonTitle = '', recentContext = [], rawText, languages, preferredModel } = {},
+  fetchImpl = fetch,
+) {
   const cleanedRaw = typeof rawText === 'string' ? rawText.trim() : '';
   const fallback = { texts: { zh: cleanedRaw }, fallback: true, refined: false };
   if (!cleanedRaw) return fallback;
 
   const apiKey = typeof env?.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
-  if (!apiKey) return fallback;
+  if (!apiKey) return { ...fallback, errorReason: 'missing-key' };
 
-  const model = (typeof env?.GEMINI_CAPTION_MODEL === 'string' && env.GEMINI_CAPTION_MODEL.trim())
-    || 'gemini-2.5-flash-lite';
+  const configuredModel = (typeof env?.GEMINI_CAPTION_MODEL === 'string' && env.GEMINI_CAPTION_MODEL.trim())
+    || DEFAULT_CAPTION_MODEL;
+  const models = candidateModels(configuredModel, preferredModel);
   const targetLanguages = normalizeCaptionLanguages(languages);
 
   const schemaProperties = {};
@@ -54,53 +88,78 @@ export async function refineCaption(env, { lessonTitle = '', recentContext = [],
     languages: Object.fromEntries(targetLanguages.map(code => [code, LANGUAGE_NAMES[code]])),
   };
 
-  try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const response = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemText }] },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify(userPayload) }] }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: 'OBJECT',
-            properties: schemaProperties,
-            required: targetLanguages,
-          },
+  const baseGenerationConfig = {
+    temperature: 0.1,
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: 'OBJECT',
+      properties: schemaProperties,
+      required: targetLanguages,
+    },
+  };
+
+  let lastStatus = null;
+  let lastDetail = '';
+
+  for (const model of models) {
+    try {
+      const generationConfig = model.startsWith('gemini-3')
+        ? { ...baseGenerationConfig, thinkingConfig: { thinkingLevel: 'LOW' } }
+        : baseGenerationConfig;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const response = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
-      }),
-      signal: AbortSignal.timeout(5000),
-    });
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemText }] },
+          contents: [{ role: 'user', parts: [{ text: JSON.stringify(userPayload) }] }],
+          generationConfig,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
 
-    if (response.status === 429) {
-      return { ...fallback, rateLimited: true };
+      if (response.status === 429) {
+        return { ...fallback, rateLimited: true, errorStatus: 429, model };
+      }
+      if (!response.ok) {
+        lastStatus = response.status;
+        lastDetail = (await response.text().catch(() => '')).slice(0, 200);
+        // Try next fallback model on model-not-found or access-restricted status.
+        if (response.status === 404 || response.status === 400 || response.status === 403) continue;
+        return { ...fallback, errorStatus: lastStatus, errorDetail: lastDetail, model };
+      }
+
+      const payload = await response.json();
+      const rawJson = extractJsonText(payload);
+      if (!rawJson) {
+        lastStatus = 200;
+        lastDetail = 'empty-response';
+        continue;
+      }
+
+      const parsed = JSON.parse(rawJson);
+      if (!parsed || typeof parsed !== 'object') {
+        lastStatus = 200;
+        lastDetail = 'invalid-json';
+        continue;
+      }
+
+      const texts = {};
+      for (const code of targetLanguages) {
+        const value = typeof parsed[code] === 'string' ? parsed[code].trim() : '';
+        if (value) texts[code] = value;
+      }
+      if (!texts.zh) texts.zh = cleanedRaw;
+      return { texts, fallback: false, refined: true, model };
+    } catch (error) {
+      lastStatus = 'network';
+      lastDetail = error instanceof Error ? error.message : 'fetch-error';
     }
-    if (!response.ok) return fallback;
-
-    const payload = await response.json();
-    const rawJson = payload?.candidates?.[0]?.content?.parts
-      ?.map(part => (typeof part?.text === 'string' ? part.text : ''))
-      .join('')
-      .trim();
-    if (!rawJson) return fallback;
-
-    const parsed = JSON.parse(rawJson);
-    if (!parsed || typeof parsed !== 'object') return fallback;
-
-    const texts = {};
-    for (const code of targetLanguages) {
-      const value = typeof parsed[code] === 'string' ? parsed[code].trim() : '';
-      if (value) texts[code] = value;
-    }
-    if (!texts.zh) texts.zh = cleanedRaw;
-    return { texts, fallback: false, refined: true };
-  } catch {
-    return fallback;
   }
+
+  console.error('Gemini caption refinement failed', { models, lastStatus, lastDetail });
+  return { ...fallback, errorStatus: lastStatus, errorDetail: lastDetail };
 }

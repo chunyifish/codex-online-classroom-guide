@@ -23,7 +23,7 @@
   ],
   "vars": {
     "CLASSROOM_DEFAULT_THEME": "light",
-    "GEMINI_CAPTION_MODEL": "gemini-2.5-flash-lite"
+    "GEMINI_CAPTION_MODEL": "gemini-3.8-flash"
   }
   // 啟用全班聊天室附件時，建立每個部署專用的私有 R2 bucket，並加入下列設定。
   // ,"r2_buckets": [{ "binding": "CHAT_ATTACHMENTS", "bucket_name": "online-classroom-chat-attachments" }]

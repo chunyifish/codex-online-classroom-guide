@@ -808,12 +808,27 @@ export class ClassroomHub {
             recentContext: contextBefore.map(entry => entry.text),
             rawText: text,
             languages,
+            preferredModel: lesson.captionModel,
           });
           if (result?.rateLimited) {
             lesson.captionBackoffUntil = Date.now() + 15000;
+            if (!lesson.closing) {
+              this.send(member, { type: 'caption-warning', message: 'Gemini 翻譯達到頻率上限（HTTP 429），暫時顯示中文原文。' });
+            }
             return;
           }
-          if (!result || result.fallback || !result.texts) return;
+          if (!result || result.fallback || !result.texts) {
+            if (!lesson.closing && result?.errorStatus && !lesson.captionWarningNotified) {
+              lesson.captionWarningNotified = true;
+              this.send(member, {
+                type: 'caption-warning',
+                message: `Gemini 翻譯暫時無法使用（狀態：${result.errorStatus}），目前已自動改用中文原文。`,
+              });
+            }
+            return;
+          }
+          if (result.model) lesson.captionModel = result.model;
+          lesson.captionWarningNotified = false;
           if (result.texts.zh) contextEntry.text = result.texts.zh;
           if (chatArchiveInfo(this.sql, room.id)) {
             saveCaption(this.sql, room.id, {

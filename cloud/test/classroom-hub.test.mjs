@@ -636,7 +636,7 @@ test('refineCaption 清除金鑰換行、透過標頭送出並回傳五語校對
     return new Response(JSON.stringify({
       candidates: [{
         content: {
-          parts: [{
+          parts: [{ thought: true, text: 'internal reasoning...' }, {
             text: JSON.stringify({
               zh: '今天我們來討論數位教學設計。',
               en: 'Today we will discuss digital instructional design.',
@@ -670,6 +670,26 @@ test('refineCaption 清除金鑰換行、透過標頭送出並回傳五語校對
   const noKey = await refineCaption({}, { rawText: '未設金鑰測試' }, mockFetch);
   assert.equal(noKey.fallback, true);
   assert.equal(noKey.texts.zh, '未設金鑰測試');
+
+  // 模型 404 時自動切換備援模型
+  let attempts = 0;
+  const switched = await refineCaption(
+    { GEMINI_API_KEY: 'key', GEMINI_CAPTION_MODEL: 'missing-model' },
+    { rawText: '測試備援' },
+    async url => {
+      attempts++;
+      if (url.includes('missing-model')) return new Response('not found', { status: 404 });
+      return new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({
+          zh: '測試備援。', en: 'Test fallback.', ja: 'テスト。', vi: 'Thử.', th: 'ทดสอบ',
+        }) }] } }],
+      }), { status: 200 });
+    },
+  );
+  assert.equal(attempts, 2);
+  assert.equal(switched.fallback, false);
+  assert.equal(switched.texts.en, 'Test fallback.');
+  assert.equal(switched.model, 'gemini-3.8-flash');
 
   // HTTP 429 標記限流並降級原文
   const limited = await refineCaption(

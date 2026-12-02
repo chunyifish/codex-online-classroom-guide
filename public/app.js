@@ -496,6 +496,7 @@ async function receiveEvents(current) {
         if (update.type === 'class-chat') current.classroom?.messageReceived(update.message);
         if (update.type === 'class-chat-attachment') current.classroom?.attachmentChanged(update.attachment);
         if (update.type === 'caption' && update.mediaEpoch === current.mediaEpoch) current.captions?.receive(update);
+        if (update.type === 'caption-warning' && update.message) status(update.message);
         if (update.type === 'classroom-ended' && current.classroom) {
           showClassEnded(update.title);
           return;
