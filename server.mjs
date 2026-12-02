@@ -9,6 +9,7 @@ const files = new Map([
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/group.js', ['group.js', 'text/javascript; charset=utf-8']],
   ['/classroom.js', ['classroom.js', 'text/javascript; charset=utf-8']],
+  ['/captions.js', ['captions.js', 'text/javascript; charset=utf-8']],
   ['/breakout.js', ['breakout.js', 'text/javascript; charset=utf-8']],
   ['/lesson-recording.js', ['lesson-recording.js', 'text/javascript; charset=utf-8']],
   ['/teacher-tools.js', ['teacher-tools.js', 'text/javascript; charset=utf-8']],
@@ -233,7 +234,7 @@ async function handle(req, res) {
   }
   if (req.method !== 'POST' || ![
     '/enter', '/events', '/signal', '/leave', '/media', '/media-state', '/moderate',
-    '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout',
+    '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout', '/class-caption',
   ].includes(path)) {
     return reply(res, 404, { error: '找不到頁面。' });
   }
@@ -651,6 +652,44 @@ async function handleClassroom(res, path, member, data) {
   const lesson = room.lesson;
   if (!lesson || lesson.closing) return reply(res, 410, { error: '課堂已結束。' });
   if (path === '/class-breakout') return handleBreakout(res, member, data);
+  if (path === '/class-caption') {
+    if (!identity.teacher) return reply(res, 403, { error: '只有開課教師可以發送即時字幕。' });
+    const kind = data.kind;
+    if (!['interim', 'final', 'clear'].includes(kind)) return reply(res, 400, { error: '無效的字幕操作。' });
+    const targetRoom = member.mediaRoom;
+    const sendToRoom = payload => {
+      for (const recipient of targetRoom?.members ?? []) {
+        if (payload.clear) {
+          recipient.events = recipient.events.filter(event => event.type !== 'caption');
+        } else {
+          recipient.events = recipient.events.filter(event => event.type !== 'caption' || event.id !== payload.id);
+        }
+        send(recipient, { ...payload, mediaEpoch: recipient.mediaEpoch });
+      }
+    };
+    if (kind === 'clear') {
+      sendToRoom({ type: 'caption', clear: true });
+      return reply(res, 200, { ok: true });
+    }
+    if (typeof data.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(data.id)) {
+      return reply(res, 400, { error: '無效的字幕識別碼。' });
+    }
+    const text = typeof data.text === 'string' ? data.text.trim() : '';
+    if (!text || text.length > 500) return reply(res, 400, { error: '請輸入 1 到 500 字的字幕內容。' });
+    lesson.captionSeq = (lesson.captionSeq ?? 0) + 1;
+    sendToRoom({
+      type: 'caption',
+      id: data.id,
+      seq: lesson.captionSeq,
+      revision: kind === 'final' ? 1 : 0,
+      speaker: identity.name,
+      interim: kind !== 'final',
+      refined: false,
+      texts: { zh: text },
+      at: new Date().toISOString(),
+    });
+    return reply(res, 200, { ok: true });
+  }
   if (member.mediaRoom !== lesson.mainMedia && path !== '/class-end') {
     return reply(res, 409, { error: '請回主教室使用這項功能。' });
   }

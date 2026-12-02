@@ -56,6 +56,18 @@ export function ensureChatSchema(sql) {
     );
     CREATE INDEX IF NOT EXISTS chat_attachments_room ON chat_attachments (room);
     CREATE INDEX IF NOT EXISTS chat_attachments_cleanup ON chat_attachments (cleanup_at);
+    CREATE TABLE IF NOT EXISTS class_captions (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      room TEXT NOT NULL,
+      speaker TEXT NOT NULL,
+      raw_text TEXT NOT NULL,
+      texts TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_class_captions_room_seq
+      ON class_captions (room, seq);
   `);
   try {
     sql.exec("ALTER TABLE chat_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'message'");
@@ -67,6 +79,21 @@ export function ensureChatSchema(sql) {
 export function saveActivity(sql, room, kind, { id, ...details }) {
   sql.exec(`INSERT INTO classroom_activities (room, id, kind, payload) VALUES (?, ?, ?, ?)
     ON CONFLICT (room, id) DO UPDATE SET payload = excluded.payload`, room, id, kind, JSON.stringify(details));
+}
+
+export function saveCaption(sql, room, { id, speaker, rawText, texts, startedAt, at }) {
+  sql.exec(
+    `INSERT INTO class_captions (id, room, speaker, raw_text, texts, started_at, at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET texts = excluded.texts`,
+    id,
+    room,
+    speaker,
+    rawText,
+    JSON.stringify(texts),
+    startedAt,
+    at,
+  );
 }
 
 export async function createChatArchive(sql, room, title, teacherResume) {
@@ -136,6 +163,15 @@ export async function exportChat(sql, room, resume, scope) {
     ...(scope === 'history' ? {
       activities: sql.exec('SELECT id, kind, payload FROM classroom_activities WHERE room = ? ORDER BY seq', room)
         .toArray().map(row => ({ id: row.id, kind: row.kind, ...JSON.parse(row.payload) })),
+      captions: sql.exec('SELECT id, speaker, raw_text, texts, started_at, at FROM class_captions WHERE room = ? ORDER BY seq ASC', room)
+        .toArray().map(row => ({
+          id: row.id,
+          speaker: row.speaker,
+          rawText: row.raw_text,
+          texts: JSON.parse(row.texts),
+          startedAt: row.started_at,
+          at: row.at,
+        })),
     } : {}),
     messages: rows.map(row => ({
       id: row.id,

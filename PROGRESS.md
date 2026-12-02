@@ -1,5 +1,17 @@
 # PROGRESS
 
+## 2026-12-02 即時字幕、Gemini 五語校對與課後逐字稿
+
+- 實作「Web Speech API（零延遲草稿）＋ Cloudflare Worker 串接 Gemini API（標點校對與中／英／日／越／泰五語翻譯）」兩段式即時字幕架構，並整合至課堂紀錄管理頁：
+  - 新增 `cloud/src/caption.js`：使用 `GEMINI_API_KEY`（自動 `.trim()` 並以 `x-goog-api-key` 標頭送出）與 `GEMINI_CAPTION_MODEL`（預設 `gemini-2.5-flash-lite`），帶入課名與前 2 句上下文，以結構化 JSON 回傳 `zh`／`en`／`ja`／`vi`／`th`；5 秒逾時、限流（`429`）或未設金鑰時自動無痛降級顯示原文。
+  - 更新 `cloud/src/classroom-hub.js`、`cloud/src/chat-store.js`、`cloud/src/worker.js`、`server.mjs` 與 `sites/classroom-gateway/worker.js`：新增 `/class-caption`（限教師 403 隔離）、分組隔離廣播、序號與修訂版（`revision 0 → 1 → 2`）防亂序覆蓋、純語氣詞過濾、同時最多 2 筆並發精修＋限流退避，以及 SQLite `class_captions` 表（永久刪除課堂時一併清除）。
+  - 新增前端 `public/captions.js`（同步至 `cloud/public/`）：教師從「課堂工具」啟閉即時字幕，連動麥克風開關自動啟停語音辨識（關麥暫停待命、60 秒自動續接＋連續錯誤退避）；底部工具列上方顯示半透明浮動字幕條（最多 2 句、10 秒無新句淡出、不擋簡報點擊），師生皆可切換 10 種模式（繁體中文、English、日本語、Tiếng Việt、ภาษาไทย、中英／中日／中越／中泰雙語、關閉字幕）。
+  - 更新 `/ntputec/teacher/history`（`history.html`、`history-page.js`）：新增「字幕逐字稿」頁籤，支援全文搜尋、五語／全部語言篩選，以及 **TXT 逐字稿** 與 **SRT 時間碼字幕檔** 匯出。
+- 已驗證：
+  - `node --test cloud/test/classroom-hub.test.mjs` 全部通過 **10/10**（含 `refineCaption` 五語結構化回傳、金鑰換行清理、429 降級、草稿→原文定稿→五語精修、分組隔離與永久刪除清理）。
+  - 本機 Workerd + 多視窗無頭 Edge 實測通過：10 種語言模式載入、學生無發送開關、草稿與定稿即時同步（無金鑰降級正常）、學生關閉與重啟字幕、教師關麥自動停音、課後「字幕逐字稿」頁籤與 TXT／SRT 匯出鈕驗證。
+- 已發布至 Cloudflare 正式站（Version ID `6002b55e-5eb9-43db-a0e8-7f7bc8114961`），核對 `/ntputec`、`/ntputec/teacher`、`/ntputec/teacher/history`、新版資源雜湊一致、未授權權限拒絕與 5 組既有機密完整保留。待本機執行 `wrangler secret put GEMINI_API_KEY --name ntputec-online-classroom` 即可自動啟用 Gemini 五語校對與翻譯。
+
 ## 2026-12-02 聊天室上方「教師公告」列
 
 - 已完成聊天室上方單列「教師公告」實作（前端 `public/` 同步至 `cloud/public/`、Cloudflare Worker `cloud/src/classroom-hub.js` 與共用介面的 `server.mjs`）：

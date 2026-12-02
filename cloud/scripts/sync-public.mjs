@@ -12,6 +12,7 @@ const sharedFiles = [
   'style.css',
   'app.js',
   'classroom.js',
+  'captions.js',
   'breakout.js',
   'download.js',
   'lesson-recording.js',

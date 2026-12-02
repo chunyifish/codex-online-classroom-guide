@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { ClassroomHub } from '../src/classroom-hub.js';
+import { CAPTION_LANGUAGES, refineCaption } from '../src/caption.js';
 import { createRealtimeSession, generateIceServers } from '../src/realtime.js';
 import worker from '../src/worker.js';
 
@@ -76,16 +77,25 @@ function createMockRealtime() {
   };
 }
 
-function createHarness(bucket) {
+function createHarness(bucket, { envOverrides = {}, captionRefiner } = {}) {
   const storage = createSqliteStorage();
   const rt = createMockRealtime();
+  const pending = [];
   const env = {
     MEETING_FIXED_TEACHER_CODE: 'secret-pass',
     CF_REALTIME_APP_ID: 'app-123',
     CF_REALTIME_APP_SECRET: 'secret-456',
     CHAT_ATTACHMENTS: bucket,
+    ...envOverrides,
   };
-  const hub = new ClassroomHub({ storage }, env, rt);
+  const ctx = {
+    storage,
+    waitUntil(promise) { pending.push(promise); },
+  };
+  const hub = new ClassroomHub(ctx, env, rt, captionRefiner);
+  const flush = async () => {
+    while (pending.length) await pending.shift();
+  };
   const call = async (path, method = 'GET', body) => {
     const req = new Request(`https://example.workers.dev${path}`, {
       method,
@@ -96,7 +106,7 @@ function createHarness(bucket) {
     const json = await res.json();
     return { status: res.status, json };
   };
-  return { hub, rt, env, call, storage };
+  return { hub, rt, env, call, storage, flush };
 }
 
 test('完整固定課堂流程：開課、入班、互動、分組隔離、Cloudflare Realtime 影音與留言匯出', async () => {
@@ -617,4 +627,186 @@ test('教師可還原已結束的課堂，永久刪除會清除紀錄及 R2 附�
   assert.deepEqual(storage.sql.exec('SELECT id FROM chat_attachments WHERE id = ?', id).toArray(), []);
   assert.equal((await call('/ntputec/class-chat-export', 'POST', { room: separate.room, resume: separate.resume, scope: 'history' })).json.title,
     '要保留的課堂');
+});
+
+test('refineCaption 清除金鑰換行、透過標頭送出並回傳五語校對，失敗或限流自動降級', async () => {
+  const seen = [];
+  const mockFetch = async (url, init) => {
+    seen.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              zh: '今天我們來討論數位教學設計。',
+              en: 'Today we will discuss digital instructional design.',
+              ja: '今日はデジタル教材設計について議論します。',
+              vi: 'Hôm nay chúng ta sẽ thảo luận về thiết kế giảng dạy số.',
+              th: 'วันนี้เราจะมาพูดคุยเรื่องการออกแบบการสอนดิจิทัล',
+            }),
+          }],
+        },
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  const ok = await refineCaption(
+    { GEMINI_API_KEY: '  gemini-secret-key\r\n', GEMINI_CAPTION_MODEL: 'gemini-2.5-flash-lite' },
+    { lessonTitle: '數位教學', recentContext: ['大家好'], rawText: '今天我們來討論數位教學設計', languages: CAPTION_LANGUAGES },
+    mockFetch,
+  );
+  assert.equal(ok.fallback, false);
+  assert.equal(ok.refined, true);
+  assert.equal(ok.texts.zh, '今天我們來討論數位教學設計。');
+  assert.equal(ok.texts.en, 'Today we will discuss digital instructional design.');
+  assert.equal(ok.texts.ja, '今日はデジタル教材設計について議論します。');
+  assert.equal(ok.texts.vi, 'Hôm nay chúng ta sẽ thảo luận về thiết kế giảng dạy số.');
+  assert.equal(ok.texts.th, 'วันนี้เราจะมาพูดคุยเรื่องการออกแบบการสอนดิจิทัล');
+  assert.equal(seen[0].headers['x-goog-api-key'], 'gemini-secret-key');
+  assert.ok(!seen[0].url.includes('gemini-secret-key'));
+  assert.deepEqual(seen[0].body.generationConfig.responseSchema.required, ['zh', 'en', 'ja', 'vi', 'th']);
+
+  // 未設金鑰自動降級
+  const noKey = await refineCaption({}, { rawText: '未設金鑰測試' }, mockFetch);
+  assert.equal(noKey.fallback, true);
+  assert.equal(noKey.texts.zh, '未設金鑰測試');
+
+  // HTTP 429 標記限流並降級原文
+  const limited = await refineCaption(
+    { GEMINI_API_KEY: 'key' },
+    { rawText: '限流降級測試' },
+    async () => new Response('rate limit', { status: 429 }),
+  );
+  assert.equal(limited.fallback, true);
+  assert.equal(limited.rateLimited, true);
+  assert.equal(limited.texts.zh, '限流降級測試');
+});
+
+test('即時字幕權限、草稿到五語精修、失敗降級、分組隔離與課後逐字稿清理', async () => {
+  const refinerCalls = [];
+  let shouldFail = false;
+  const mockRefiner = async (_env, payload) => {
+    refinerCalls.push(payload);
+    if (shouldFail) return { texts: { zh: payload.rawText }, fallback: true, refined: false };
+    return {
+      fallback: false,
+      refined: true,
+      texts: {
+        zh: payload.rawText + '。',
+        en: 'English: ' + payload.rawText,
+        ja: '日本語: ' + payload.rawText,
+        vi: 'Tiếng Việt: ' + payload.rawText,
+        th: 'ภาษาไทย: ' + payload.rawText,
+      },
+    };
+  };
+
+  const { call, flush, storage, hub } = createHarness(undefined, {
+    envOverrides: { GEMINI_API_KEY: 'test-gemini-key' },
+    captionRefiner: mockRefiner,
+  });
+
+  const teacher = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '李老師', title: '多語字幕課',
+  })).json;
+  assert.equal(teacher.classroom.captionsRefinementEnabled, true);
+  const s1 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生甲' })).json;
+  const s2 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生乙' })).json;
+
+  // 學生不能發送字幕
+  const forbidden = await call('/ntputec/class-caption', 'POST', {
+    token: s1.token, id: crypto.randomUUID(), kind: 'interim', text: '學生嘗試送字幕',
+  });
+  assert.equal(forbidden.status, 403);
+
+  // 清掉初始事件
+  await call('/ntputec/events', 'POST', { token: s1.token });
+  await call('/ntputec/events', 'POST', { token: s2.token });
+
+  // 1. 教師發送 interim 草稿
+  const cap1Id = crypto.randomUUID();
+  let res = await call('/ntputec/class-caption', 'POST', {
+    token: teacher.token, id: cap1Id, kind: 'interim', text: '各位同學早安',
+  });
+  assert.equal(res.status, 200);
+  let events1 = (await call('/ntputec/events', 'POST', { token: s1.token })).json.events;
+  const draftEvt = events1.find(e => e.type === 'caption');
+  assert.equal(draftEvt.id, cap1Id);
+  assert.equal(draftEvt.interim, true);
+  assert.equal(draftEvt.revision, 0);
+  assert.equal(draftEvt.texts.zh, '各位同學早安');
+
+  // 2. 教師送出 final：先秒發原文 (revision 1)，待背景 Gemini 精修完成再覆蓋 (revision 2, 含五語)
+  res = await call('/ntputec/class-caption', 'POST', {
+    token: teacher.token, id: cap1Id, kind: 'final', text: '各位同學早安我們開始上課',
+  });
+  assert.equal(res.status, 200);
+  await flush();
+
+  events1 = (await call('/ntputec/events', 'POST', { token: s1.token })).json.events;
+  const refinedEvt = events1.find(e => e.type === 'caption');
+  assert.equal(refinedEvt.id, cap1Id);
+  assert.equal(refinedEvt.interim, false);
+  assert.equal(refinedEvt.revision, 2);
+  assert.equal(refinedEvt.refined, true);
+  assert.equal(refinedEvt.texts.zh, '各位同學早安我們開始上課。');
+  assert.equal(refinedEvt.texts.en, 'English: 各位同學早安我們開始上課');
+  assert.equal(refinedEvt.texts.ja, '日本語: 各位同學早安我們開始上課');
+  assert.equal(refinedEvt.texts.vi, 'Tiếng Việt: 各位同學早安我們開始上課');
+  assert.equal(refinedEvt.texts.th, 'ภาษาไทย: 各位同學早安我們開始上課');
+  assert.equal(refinerCalls[0].lessonTitle, '多語字幕課');
+
+  // 3. Gemini 失敗時仍自動降級廣播原文且不報錯
+  shouldFail = true;
+  const cap2Id = crypto.randomUUID();
+  res = await call('/ntputec/class-caption', 'POST', {
+    token: teacher.token, id: cap2Id, kind: 'final', text: '這一句走降級路徑',
+  });
+  assert.equal(res.status, 200);
+  await flush();
+  events1 = (await call('/ntputec/events', 'POST', { token: s1.token })).json.events;
+  const fallbackEvt = events1.find(e => e.type === 'caption');
+  assert.equal(fallbackEvt.id, cap2Id);
+  assert.equal(fallbackEvt.revision, 1);
+  assert.equal(fallbackEvt.texts.zh, '這一句走降級路徑');
+  shouldFail = false;
+
+  // 4. 分組隔離：教師巡第 1 組發字幕，第 2 組學生不應收到
+  const breakout = await call('/ntputec/class-breakout', 'POST', {
+    token: teacher.token, action: 'start', count: 2, minutes: 5, text: '小組討論',
+    assignments: [[s1.id, 1], [s2.id, 2]],
+  });
+  assert.equal(breakout.status, 200);
+  await call('/ntputec/class-breakout', 'POST', {
+    token: teacher.token, action: 'visit', round: (await call('/ntputec/events', 'POST', { token: teacher.token })).json.events.find(e => e.type === 'breakout').round.id, group: 1,
+  });
+  await call('/ntputec/events', 'POST', { token: s1.token });
+  await call('/ntputec/events', 'POST', { token: s2.token });
+
+  const cap3Id = crypto.randomUUID();
+  await call('/ntputec/class-caption', 'POST', {
+    token: teacher.token, id: cap3Id, kind: 'final', text: '第一組專屬提示',
+  });
+  await flush();
+  const s1GroupEvents = (await call('/ntputec/events', 'POST', { token: s1.token })).json.events;
+  assert.ok(s1GroupEvents.some(e => e.type === 'caption' && e.id === cap3Id));
+  // 確認第 2 組學生沒有待收的字幕事件（未阻塞 poll，檢查記憶體事件由另一個不阻塞的查詢或下課前確認）
+  assert.ok(!hub.members.get(s2.token).events.some(e => e.type === 'caption' && e.id === cap3Id));
+  await call('/ntputec/class-end', 'POST', { token: teacher.token });
+
+  // 5. 課後紀錄保留全部確認字幕與五語譯文，永久刪除時一併清除
+  const history = await call('/ntputec/class-chat-export', 'POST', {
+    room: teacher.room, resume: teacher.resume, scope: 'history',
+  });
+  assert.equal(history.status, 200);
+  assert.equal(history.json.captions.length, 3);
+  assert.equal(history.json.captions[0].texts.th, 'ภาษาไทย: 各位同學早安我們開始上課');
+  assert.equal(history.json.captions[1].texts.zh, '這一句走降級路徑');
+
+  await call('/ntputec/class-history-manage', 'POST', { room: teacher.room, resume: teacher.resume, action: 'trash' });
+  const purged = await call('/ntputec/class-history-manage', 'POST', {
+    room: teacher.room, resume: teacher.resume, action: 'purge', confirm: true,
+  });
+  assert.equal(purged.json.deleted, true);
+  assert.deepEqual(storage.sql.exec('SELECT id FROM class_captions WHERE room = ?', teacher.room).toArray(), []);
 });

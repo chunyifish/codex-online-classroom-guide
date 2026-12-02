@@ -6,12 +6,18 @@ import {
   ensureChatSchema,
   exportChat,
   saveActivity,
+  saveCaption,
   timingSafeEqualStrings,
 } from './chat-store.js';
 import {
   attachmentIdPattern, attachmentKey, attachmentLimit, attachmentRetention, classroomAttachmentLimit,
   getAttachment, publicAttachment, readAttachmentBytes, recognizeAttachment, uploadWindow,
 } from './chat-attachments.js';
+import {
+  isFillerCaption,
+  normalizeCaptionLanguages,
+  refineCaption as defaultRefineCaption,
+} from './caption.js';
 import * as defaultRealtime from './realtime.js';
 
 const fixedPrefix = '/ntputec';
@@ -51,10 +57,11 @@ function jsonResponse(status, data) {
 }
 
 export class ClassroomHub {
-  constructor(ctx, env, realtime = defaultRealtime) {
+  constructor(ctx, env, realtime = defaultRealtime, captionRefiner = defaultRefineCaption) {
     this.ctx = ctx;
     this.env = env;
     this.rt = realtime;
+    this.refineCaption = captionRefiner;
     this.sql = ctx.storage.sql;
     ensureChatSchema(this.sql);
 
@@ -204,6 +211,7 @@ export class ClassroomHub {
       pinnedAnnouncement: pinnedAnnouncement ?? null,
       attachmentsEnabled: Boolean(this.env.CHAT_ATTACHMENTS),
       studentAttachments: Boolean(room.lesson.studentAttachments),
+      captionsRefinementEnabled: Boolean(typeof this.env.GEMINI_API_KEY === 'string' && this.env.GEMINI_API_KEY.trim()),
     };
     if (wordCloud) {
       const { id, question, open, words, submissions } = wordCloud;
@@ -272,7 +280,7 @@ export class ClassroomHub {
     member.mediaEpoch = (member.mediaEpoch ?? 0) + 1;
     member.mic = member.camera = member.sharing = member.moderated = member.moderating = false;
     member.handRaisedAt = null;
-    member.events = member.events.filter(event => !['roster', 'breakout-chat', 'moderator-muted', 'reaction'].includes(event.type));
+    member.events = member.events.filter(event => !['roster', 'breakout-chat', 'moderator-muted', 'reaction', 'caption'].includes(event.type));
     media.members.add(member);
     if (member.identity.teacher) media.host = member.mediaId;
     this.publishRoster(media);
@@ -682,6 +690,7 @@ export class ClassroomHub {
       this.sql.exec(`UPDATE chat_attachments SET status = 'purging', cleanup_at = ?, owner = '',
         filename = '', mime = '', size = 0, expires_at = 0 WHERE room = ?`, Date.now(), room);
       this.sql.exec('DELETE FROM chat_messages WHERE room = ?', room);
+      this.sql.exec('DELETE FROM class_captions WHERE room = ?', room);
       this.sql.exec('DELETE FROM classroom_activities WHERE room = ?', room);
       this.sql.exec('DELETE FROM classroom_archive_trash WHERE room = ?', room);
       this.sql.exec('DELETE FROM chat_archives WHERE room = ?', room);
@@ -691,11 +700,161 @@ export class ClassroomHub {
     return jsonResponse(200, { deleted: true });
   }
 
+  broadcastCaption(mediaRoom, payload) {
+    if (!mediaRoom || !this.classroomMediaRooms.has(mediaRoom)) return;
+    for (const recipient of mediaRoom.members) {
+      if (payload.clear) {
+        recipient.events = recipient.events.filter(event => event.type !== 'caption');
+      } else {
+        recipient.events = recipient.events.filter(event => event.type !== 'caption' || event.id !== payload.id);
+        const queued = recipient.events.filter(event => event.type === 'caption');
+        if (queued.length >= 20) recipient.events.splice(recipient.events.indexOf(queued[0]), 1);
+      }
+      this.send(recipient, { ...payload, mediaEpoch: recipient.mediaEpoch });
+    }
+  }
+
+  handleCaption(member, data) {
+    const { room, identity, mediaRoom } = member;
+    const { lesson } = room;
+    if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以發送即時字幕。' });
+    const kind = data.kind;
+    if (!['interim', 'final', 'clear'].includes(kind)) {
+      return jsonResponse(400, { error: '無效的字幕操作。' });
+    }
+    if (kind === 'clear') {
+      this.broadcastCaption(mediaRoom, { type: 'caption', clear: true });
+      return jsonResponse(200, { ok: true });
+    }
+    if (typeof data.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(data.id)) {
+      return jsonResponse(400, { error: '無效的字幕識別碼。' });
+    }
+    const text = typeof data.text === 'string' ? data.text.trim() : '';
+    if (!text || text.length > 500) {
+      return jsonResponse(400, { error: '請輸入 1 到 500 字的字幕內容。' });
+    }
+    const languages = normalizeCaptionLanguages(data.languages);
+    lesson.captionSeq ??= 0;
+    lesson.captionMeta ??= new Map();
+    lesson.recentCaptions ??= [];
+    lesson.captionInFlight ??= 0;
+
+    const now = Date.now();
+    let meta = lesson.captionMeta.get(data.id);
+    if (!meta) {
+      meta = { seq: ++lesson.captionSeq, startedAt: now, at: new Date(now).toISOString(), finalSent: false };
+      lesson.captionMeta.set(data.id, meta);
+      if (lesson.captionMeta.size > 60) {
+        const oldestKey = lesson.captionMeta.keys().next().value;
+        lesson.captionMeta.delete(oldestKey);
+      }
+    }
+
+    if (kind === 'interim') {
+      if (meta.finalSent) return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq });
+      this.broadcastCaption(mediaRoom, {
+        type: 'caption',
+        id: data.id,
+        seq: meta.seq,
+        revision: 0,
+        speaker: identity.name,
+        interim: true,
+        texts: { zh: text },
+        at: meta.at,
+      });
+      return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq });
+    }
+
+    if (meta.finalSent) return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq });
+    meta.finalSent = true;
+    const contextBefore = lesson.recentCaptions.slice(-2);
+    const contextEntry = { id: data.id, text };
+    lesson.recentCaptions.push(contextEntry);
+    if (lesson.recentCaptions.length > 4) lesson.recentCaptions.shift();
+
+    const initialTexts = { zh: text };
+    saveCaption(this.sql, room.id, {
+      id: data.id,
+      speaker: identity.name,
+      rawText: text,
+      texts: initialTexts,
+      startedAt: meta.startedAt,
+      at: meta.at,
+    });
+    this.broadcastCaption(mediaRoom, {
+      type: 'caption',
+      id: data.id,
+      seq: meta.seq,
+      revision: 1,
+      speaker: identity.name,
+      interim: false,
+      refined: false,
+      texts: initialTexts,
+      at: meta.at,
+    });
+
+    const hasGeminiKey = Boolean(typeof this.env.GEMINI_API_KEY === 'string' && this.env.GEMINI_API_KEY.trim());
+    const canRefine = hasGeminiKey
+      && !isFillerCaption(text)
+      && lesson.captionInFlight < 2
+      && now >= (lesson.captionBackoffUntil ?? 0);
+
+    if (canRefine) {
+      lesson.captionInFlight++;
+      const refinement = Promise.resolve().then(async () => {
+        try {
+          const result = await this.refineCaption(this.env, {
+            lessonTitle: lesson.title,
+            recentContext: contextBefore.map(entry => entry.text),
+            rawText: text,
+            languages,
+          });
+          if (result?.rateLimited) {
+            lesson.captionBackoffUntil = Date.now() + 15000;
+            return;
+          }
+          if (!result || result.fallback || !result.texts) return;
+          if (result.texts.zh) contextEntry.text = result.texts.zh;
+          if (chatArchiveInfo(this.sql, room.id)) {
+            saveCaption(this.sql, room.id, {
+              id: data.id,
+              speaker: identity.name,
+              rawText: text,
+              texts: result.texts,
+              startedAt: meta.startedAt,
+              at: meta.at,
+            });
+          }
+          if (!lesson.closing) {
+            this.broadcastCaption(mediaRoom, {
+              type: 'caption',
+              id: data.id,
+              seq: meta.seq,
+              revision: 2,
+              speaker: identity.name,
+              interim: false,
+              refined: true,
+              texts: result.texts,
+              at: meta.at,
+            });
+          }
+        } catch { /* Fallback to the already-broadcast raw transcript. */ }
+        finally {
+          lesson.captionInFlight = Math.max(0, (lesson.captionInFlight ?? 1) - 1);
+        }
+      });
+      this.ctx.waitUntil?.(refinement);
+    }
+
+    return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq });
+  }
+
   async handleClassroom(path, member, data, attachment) {
     const { room, identity } = member;
     const lesson = room.lesson;
     if (!lesson || lesson.closing) return jsonResponse(410, { error: '課堂已結束。' });
     if (path === '/class-breakout') return this.handleBreakout(member, data);
+    if (path === '/class-caption') return this.handleCaption(member, data);
     if (member.mediaRoom !== lesson.mainMedia && path !== '/class-end') {
       return jsonResponse(409, { error: '請回主教室使用這項功能。' });
     }
@@ -990,7 +1149,7 @@ export class ClassroomHub {
     if (request.method === 'POST' && path === '/class-chat-file') return this.uploadAttachment(request, fixed);
     if (request.method !== 'POST' || ![
       '/enter', '/events', '/signal', '/leave', '/media', '/media-state', '/moderate',
-      '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout',
+      '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout', '/class-caption',
       '/class-chat-file-read', '/class-chat-file-remove',
       '/class-history-manage',
     ].includes(path)) {

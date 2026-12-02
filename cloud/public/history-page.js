@@ -9,8 +9,17 @@ const time = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 
 const day = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: zone });
 const tabs = [...view['lesson-tabs'].querySelectorAll('button')];
 const categories = {
-  messages: '留言', poll: '投票', 'word-cloud': '文字雲', breakout: '分組討論', attachments: '附件',
+  messages: '留言', poll: '投票', 'word-cloud': '文字雲', breakout: '分組討論', attachments: '附件', captions: '字幕逐字稿',
 };
+const captionLanguages = [
+  ['all', '全部語言'],
+  ['zh', '繁體中文'],
+  ['en', 'English'],
+  ['ja', '日本語'],
+  ['vi', 'Tiếng Việt'],
+  ['th', 'ภาษาไทย'],
+];
+const captionLangLabels = Object.fromEntries(captionLanguages.slice(1));
 let lessons = [];
 let selected;
 let archive;
@@ -282,6 +291,101 @@ function showActivity(container, kind) {
   select.onchange();
 }
 
+function formatSrtTime(ms) {
+  const safe = Math.max(0, Math.floor(ms));
+  const hours = String(Math.floor(safe / 3600000)).padStart(2, '0');
+  const minutes = String(Math.floor((safe % 3600000) / 60000)).padStart(2, '0');
+  const seconds = String(Math.floor((safe % 60000) / 1000)).padStart(2, '0');
+  const millis = String(safe % 1000).padStart(3, '0');
+  return `${hours}:${minutes}:${seconds},${millis}`;
+}
+
+function showCaptions(container) {
+  const captions = archive.captions ?? [];
+  if (!captions.length) {
+    container.append(element('p', '這堂課沒有即時字幕紀錄。'));
+    return;
+  }
+  const controls = element('div', undefined, 'history-actions');
+  const search = element('input');
+  search.type = 'search';
+  search.placeholder = '搜尋逐字稿關鍵字';
+  search.setAttribute('aria-label', search.placeholder);
+  const langSelect = element('select');
+  langSelect.setAttribute('aria-label', '選擇字幕逐字稿語言');
+  langSelect.append(...captionLanguages.map(([code, label]) => new Option(label, code)));
+
+  const captionTextFor = (item, lang) => {
+    const texts = item.texts ?? {};
+    if (lang === 'all') {
+      const parts = [];
+      for (const [code, label] of captionLanguages.slice(1)) {
+        if (texts[code]) parts.push(`[${label}] ${texts[code]}`);
+      }
+      return parts.length ? parts.join('\r\n') : (item.rawText ?? '');
+    }
+    return texts[lang] || texts.zh || item.rawText || '';
+  };
+
+  controls.append(
+    search,
+    langSelect,
+    action('下載逐字稿 TXT', () => {
+      const lang = langSelect.value;
+      const suffix = lang === 'all' ? '全部語言' : captionLangLabels[lang];
+      const body = captions.map(item =>
+        `${time.format(new Date(item.at))} ${item.speaker}：\r\n${captionTextFor(item, lang)}`,
+      ).join('\r\n\r\n');
+      exportText(`字幕逐字稿-${suffix}.txt`, body);
+    }),
+    action('下載字幕 SRT', () => {
+      const lang = langSelect.value === 'all' ? 'zh' : langSelect.value;
+      const originMs = Math.min(archive.createdAt ?? captions[0].startedAt, captions[0].startedAt);
+      const blocks = captions.map((item, index) => {
+        const startMs = Math.max(0, item.startedAt - originMs);
+        const nextStart = captions[index + 1] ? Math.max(startMs + 800, captions[index + 1].startedAt - originMs - 100) : startMs + 4000;
+        const endMs = Math.min(nextStart, startMs + 6000);
+        const text = captionTextFor(item, lang);
+        return `${index + 1}\r\n${formatSrtTime(startMs)} --> ${formatSrtTime(endMs)}\r\n${text}`;
+      });
+      exportText(`字幕-${lang}.srt`, blocks.join('\r\n\r\n') + '\r\n');
+    }),
+  );
+
+  const list = element('div');
+  container.append(controls, list);
+
+  function render() {
+    const query = search.value.trim().toLocaleLowerCase('zh-TW');
+    const lang = langSelect.value;
+    const filtered = captions.filter(item => {
+      if (!query) return true;
+      const pool = [item.speaker, item.rawText, ...Object.values(item.texts ?? {})].join(' ').toLocaleLowerCase('zh-TW');
+      return pool.includes(query);
+    });
+    list.replaceChildren(...filtered.map(item => {
+      const row = element('article', undefined, 'history-record');
+      row.append(element('strong', item.speaker), element('small', time.format(new Date(item.at))));
+      const texts = item.texts ?? {};
+      if (lang === 'all') {
+        row.append(element('p', texts.zh || item.rawText || ''));
+        const translations = element('div', undefined, 'history-caption-translations');
+        for (const [code, label] of captionLanguages.slice(2)) {
+          if (texts[code]) translations.append(element('p', `${label}：${texts[code]}`));
+        }
+        if (translations.children.length) row.append(translations);
+      } else {
+        row.append(element('p', texts[lang] || texts.zh || item.rawText || ''));
+      }
+      return row;
+    }));
+    if (!filtered.length) list.append(element('p', '找不到符合的字幕逐字稿。'));
+  }
+  search.oninput = render;
+  langSelect.onchange = render;
+  render();
+}
+
 function showTab(next, focusId) {
   if (!archive) return;
   tab = next;
@@ -292,11 +396,14 @@ function showTab(next, focusId) {
   const content = view['lesson-content'];
   content.replaceChildren(element('h3', categories[next] ?? '本堂課總覽'));
   const files = archive.messages.filter(message => message.attachment);
+  const captions = archive.captions ?? [];
   if (next === 'overview') {
     const summary = element('div', undefined, 'history-summary');
     for (const [section, label] of Object.entries(categories)) {
-      const count = section === 'messages' ? archive.messages.length : section === 'attachments' ? files.filter(message =>
-        message.attachment.status === 'ready' && message.attachment.expiresAt > Date.now()).length
+      const count = section === 'messages' ? archive.messages.length
+        : section === 'attachments' ? files.filter(message =>
+          message.attachment.status === 'ready' && message.attachment.expiresAt > Date.now()).length
+        : section === 'captions' ? captions.length
         : archive.activities.filter(item => item.kind === section).length;
       const button = action('', () => showTab(section));
       button.append(element('strong', String(count)), element('span', label));
@@ -313,6 +420,8 @@ function showTab(next, focusId) {
         fileCard(message.attachment), action('查看原留言', () => showTab('messages', message.id)));
       content.append(row);
     }
+  } else if (next === 'captions') {
+    showCaptions(content);
   } else {
     showActivity(content, next);
   }

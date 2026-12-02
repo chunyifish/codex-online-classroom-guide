@@ -1,9 +1,9 @@
 const endpoints = new Set([
   '/enter', '/events', '/signal', '/leave', '/media', '/media-state', '/moderate',
-  '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout',
+  '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout', '/class-caption',
 ]);
 const assets = new Set([
-  '/', '/app.js', '/group.js', '/classroom.js', '/breakout.js', '/download.js', '/lesson-recording.js',
+  '/', '/app.js', '/group.js', '/classroom.js', '/captions.js', '/breakout.js', '/download.js', '/lesson-recording.js',
   '/style.css', '/capabilities',
 ]);
 const fixedPrefix = '/ntputec';

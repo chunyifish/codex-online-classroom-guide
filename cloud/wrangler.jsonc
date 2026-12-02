@@ -22,7 +22,8 @@
     }
   ],
   "vars": {
-    "CLASSROOM_DEFAULT_THEME": "light"
+    "CLASSROOM_DEFAULT_THEME": "light",
+    "GEMINI_CAPTION_MODEL": "gemini-2.5-flash-lite"
   }
   // 啟用全班聊天室附件時，建立每個部署專用的私有 R2 bucket，並加入下列設定。
   // ,"r2_buckets": [{ "binding": "CHAT_ATTACHMENTS", "bucket_name": "online-classroom-chat-attachments" }]
@@ -30,6 +31,8 @@
   // - MEETING_FIXED_TEACHER_CODE : 教師開課密碼（/ntputec/teacher 使用）
   // - CF_REALTIME_APP_ID         : Cloudflare Realtime SFU 的 App ID
   // - CF_REALTIME_APP_SECRET     : Cloudflare Realtime SFU 的 App Secret
+  // 選配：
+  // - GEMINI_API_KEY             : Gemini API Key（啟用即時字幕標點校對與中／英／日／越／泰多語翻譯；未設定時自動降級顯示原文）
   // 選配（強烈建議，可解決校園／行動網路防火牆擋 UDP）：
   // - CF_TURN_KEY_ID             : Cloudflare Realtime TURN Key ID
   // - CF_TURN_API_TOKEN          : Cloudflare Realtime TURN API Token

@@ -8,6 +8,7 @@ const staticFiles = new Map([
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/group.js', ['group.js', 'text/javascript; charset=utf-8']],
   ['/classroom.js', ['classroom.js', 'text/javascript; charset=utf-8']],
+  ['/captions.js', ['captions.js', 'text/javascript; charset=utf-8']],
   ['/breakout.js', ['breakout.js', 'text/javascript; charset=utf-8']],
   ['/lesson-recording.js', ['lesson-recording.js', 'text/javascript; charset=utf-8']],
   ['/teacher-tools.js', ['teacher-tools.js', 'text/javascript; charset=utf-8']],

@@ -36,7 +36,7 @@ if (lightTheme) {
   }
   const menu = view['light-tools-menu'];
   for (const id of ['show-poll', 'show-raised-hands', 'show-breakouts',
-    'show-cloud', 'allow-student-attachments', 'live-chat-export']) {
+    'show-cloud', 'toggle-captions', 'caption-language-wrap', 'allow-student-attachments', 'live-chat-export']) {
     menu.append(view[id]);
   }
   view['show-breakout-chat'].textContent = '小組聊天';
@@ -329,6 +329,7 @@ function leave(message = '已離開會議。') {
   showShareCamera = true;
   if (view['toggle-share-camera']) view['toggle-share-camera'].hidden = true;
   current.events.abort();
+  current.captions?.close();
   current.breakouts?.close();
   current.classroom?.close();
   if (current.classroom) {
@@ -494,6 +495,7 @@ async function receiveEvents(current) {
         if (update.type === 'classroom') current.classroom?.render(update);
         if (update.type === 'class-chat') current.classroom?.messageReceived(update.message);
         if (update.type === 'class-chat-attachment') current.classroom?.attachmentChanged(update.attachment);
+        if (update.type === 'caption' && update.mediaEpoch === current.mediaEpoch) current.captions?.receive(update);
         if (update.type === 'classroom-ended' && current.classroom) {
           showClassEnded(update.title);
           return;
@@ -579,6 +581,17 @@ async function enterRoom() {
         },
         onEnd: title => { if (session === current) showClassEnded(title); },
       });
+      const { liveCaptions } = await import('./captions.js');
+      if (session !== current) return;
+      current.captions = liveCaptions({
+        view,
+        teacher: lesson.teacher,
+        status,
+        send: data => post('/class-caption', { ...data, token }, events.signal),
+        onTogglePopover: () => {
+          if (lightTheme && view['light-tools-menu'].matches(':popover-open')) view['light-tools-menu'].hidePopover();
+        },
+      });
       view['local-avatar'].textContent = Array.from(name)[0];
       view['group-videos'].prepend(view['local-tile']);
     }
@@ -593,6 +606,7 @@ async function enterRoom() {
           connectionDetail('正在切換教室影音。');
           current.group.close();
           current.recording?.stop();
+          current.captions?.resetRoom();
           deviceGeneration++;
           for (const key of ['share', 'mic']) {
             devices[key]?.stop();
@@ -671,6 +685,7 @@ view.entry.addEventListener('submit', event => {
 function updateControls() {
   const video = devices.share || devices.camera;
   session?.recording?.updateInputs(video, devices.mic);
+  session?.captions?.setMicActive(Boolean(devices.mic));
   for (const track of localStream.getTracks()) {
     if (track !== video) localStream.removeTrack(track);
   }
