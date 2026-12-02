@@ -16,6 +16,9 @@ let selected;
 let archive;
 let tab = 'overview';
 let request;
+let showingTrash = false;
+let managing = false;
+let pendingPurge;
 
 view['back-to-teacher'].href = prefix + '/teacher';
 
@@ -61,6 +64,7 @@ function renderLessons() {
   const query = view['lesson-search'].value.trim().toLocaleLowerCase('zh-TW');
   const date = view['lesson-date'].value;
   const visible = lessons.filter(lesson => {
+    if (Boolean(lesson.trashedAt) !== showingTrash) return false;
     if (!lesson.title.toLocaleLowerCase('zh-TW').includes(query)) return false;
     if (!date) return true;
     const parts = Object.fromEntries(day.formatToParts(lesson.createdAt).map(({ type, value }) => [type, value]));
@@ -74,8 +78,33 @@ function renderLessons() {
     item.append(button);
     return item;
   }));
-  if (lessons.length) view['lesson-list-status'].textContent = visible.length ? '' : '找不到符合條件的課堂。';
+  view['lesson-list-status'].textContent = visible.length ? '' : query || date ? '找不到符合條件的課堂。'
+    : showingTrash ? '垃圾桶目前沒有課堂。' : '此瀏覽器尚無可查看的課堂。';
   return visible;
+}
+
+function updateHistoryActions() {
+  const trashed = Boolean(selected?.trashedAt);
+  view['export-lesson'].hidden = trashed;
+  view['lesson-tabs'].hidden = trashed;
+  view['trash-lesson'].hidden = trashed;
+  view['trash-lesson'].disabled = managing || Boolean(archive?.active);
+  view['restore-lesson'].hidden = !trashed;
+  view['restore-lesson'].disabled = managing;
+  view['purge-lesson'].hidden = !trashed;
+  view['purge-lesson'].disabled = managing;
+}
+
+function showLessonHeader(lesson, focus) {
+  view['lesson-title'].textContent = lesson.title;
+  view['lesson-time'].textContent = time.format(lesson.createdAt);
+  view['lesson-time'].dateTime = new Date(lesson.createdAt).toISOString();
+  view['lesson-detail'].hidden = false;
+  updateHistoryActions();
+  if (focus) {
+    view['lesson-title'].tabIndex = -1;
+    view['lesson-title'].focus();
+  }
 }
 
 async function selectLesson(lesson, showOnMobile = false) {
@@ -88,23 +117,69 @@ async function selectLesson(lesson, showOnMobile = false) {
   view['history-layout'].classList.toggle('show-detail', showOnMobile);
   renderLessons();
   view['lesson-detail'].hidden = true;
+  if (lesson.trashedAt) {
+    view['lesson-status'].textContent = '';
+    view['lesson-content'].replaceChildren(element('p', '已移到垃圾桶 · ' + time.format(lesson.trashedAt)));
+    showLessonHeader(lesson, showOnMobile);
+    return;
+  }
   view['lesson-status'].textContent = '正在讀取課堂紀錄…';
   try {
     const result = await post('/class-chat-export', { ...credential(), scope: 'history' }, controller.signal);
     if (request !== controller) return;
     archive = result;
-    view['lesson-title'].textContent = archive.title;
-    view['lesson-time'].textContent = time.format(archive.createdAt);
-    view['lesson-time'].dateTime = new Date(archive.createdAt).toISOString();
-    view['lesson-detail'].hidden = false;
-    view['lesson-status'].textContent = '';
+    view['lesson-status'].textContent = archive.active ? '課堂正在進行，結束後可移到垃圾桶。' : '';
+    showLessonHeader(archive, showOnMobile);
     showTab(tab);
-    if (showOnMobile) {
-      view['lesson-title'].tabIndex = -1;
-      view['lesson-title'].focus();
-    }
   } catch (error) {
     if (request === controller) view['lesson-status'].textContent = error.message;
+  }
+}
+
+function selectFirstLesson() {
+  const first = renderLessons()[0];
+  if (first) {
+    void selectLesson(first);
+  } else {
+    request?.abort();
+    request = null;
+    selected = null;
+    archive = null;
+    view['history-layout'].classList.remove('show-detail');
+    view['lesson-detail'].hidden = true;
+    view['lesson-status'].textContent = '';
+  }
+}
+
+function feedback(message) {
+  view['lesson-feedback'].hidden = !message;
+  view['lesson-feedback'].textContent = message;
+}
+
+async function changeArchive(operation, lesson = selected) {
+  if (!lesson || managing) return;
+  managing = true;
+  updateHistoryActions();
+  feedback('');
+  try {
+    const result = await post('/class-history-manage', {
+      ...credential(lesson), action: operation, confirm: operation === 'purge',
+    });
+    if (operation === 'purge') {
+      lessons = lessons.filter(item => item !== lesson);
+      try { localStorage.removeItem(credentialsPrefix + lesson.room); }
+      catch { /* The server already deleted the record. */ }
+    } else {
+      lesson.trashedAt = result.trashedAt;
+    }
+    if (selected === lesson) selectFirstLesson();
+    else renderLessons();
+    feedback(operation === 'trash' ? '課堂已移到垃圾桶。' : operation === 'restore' ? '課堂已還原。' : '課堂已永久刪除。');
+  } catch (error) {
+    feedback(error.message);
+  } finally {
+    managing = false;
+    updateHistoryActions();
   }
 }
 
@@ -246,6 +321,27 @@ function showTab(next, focusId) {
 for (const button of tabs) button.onclick = () => showTab(button.dataset.tab);
 view['lesson-search'].oninput = renderLessons;
 view['lesson-date'].onchange = renderLessons;
+view['show-history-trash'].onclick = () => {
+  showingTrash = !showingTrash;
+  view['show-history-trash'].setAttribute('aria-pressed', String(showingTrash));
+  view['history-list-title'].textContent = showingTrash ? '已移到垃圾桶' : '歷次課堂';
+  view['lesson-search'].value = '';
+  view['lesson-date'].value = '';
+  feedback('');
+  selectFirstLesson();
+};
+view['trash-lesson'].onclick = () => void changeArchive('trash');
+view['restore-lesson'].onclick = () => void changeArchive('restore');
+view['purge-lesson'].onclick = () => {
+  pendingPurge = selected;
+  view['purge-lesson-name'].textContent = `${pendingPurge.title} · ${time.format(pendingPurge.createdAt)}`;
+  view['purge-lesson-dialog'].returnValue = '';
+  view['purge-lesson-dialog'].showModal();
+};
+view['purge-lesson-dialog'].onclose = event => {
+  if (event.currentTarget.returnValue === 'delete') void changeArchive('purge', pendingPurge);
+  pendingPurge = null;
+};
 view['show-lesson-list'].onclick = () => {
   view['history-layout'].classList.remove('show-detail');
   view['lesson-search'].focus();
@@ -260,7 +356,7 @@ async function loadLessons() {
       .filter(item => /^[\w-]{16}$/.test(item.room) && /^[\w-]{32}$/.test(item.resume ?? ''));
     for (let index = 0; index < saved.length; index += 8) {
       const batch = saved.slice(index, index + 8);
-      const results = await Promise.allSettled(batch.map(item => post('/class-chat-export', { ...item, scope: 'summary' })));
+      const results = await Promise.allSettled(batch.map(item => post('/class-chat-export', { ...item, scope: 'library' })));
       results.forEach((result, position) => {
         if (result.status === 'fulfilled') lessons.push({ ...batch[position], ...result.value });
         else unavailable++;
@@ -272,7 +368,7 @@ async function loadLessons() {
     return;
   }
   lessons = lessons.sort((a, b) => b.createdAt - a.createdAt);
-  if (lessons.length) void selectLesson(lessons[0]);
+  if (lessons.length) selectFirstLesson();
   else {
     view['lesson-list-status'].textContent = unavailable ? '課堂紀錄暫時無法讀取。' : '此瀏覽器尚無可查看的課堂。';
     view['lesson-status'].textContent = '';

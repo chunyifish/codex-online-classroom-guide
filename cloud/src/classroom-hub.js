@@ -525,12 +525,17 @@ export class ClassroomHub {
       this.attachmentUploads.add(row.id);
       try {
         await this.env.CHAT_ATTACHMENTS.delete(attachmentKey(row.room, row.id));
-        if (row.status === 'pending') {
-          this.sql.exec('DELETE FROM chat_attachments WHERE id = ? AND status = ?', row.id, 'pending');
+        const current = getAttachment(this.sql, row.id);
+        if (!current) continue;
+        if (current.status === 'pending' || current.status === 'purging') {
+          this.sql.exec('DELETE FROM chat_attachments WHERE id = ?', row.id);
         } else {
           this.sql.exec('UPDATE chat_attachments SET status = ?, cleanup_at = NULL WHERE id = ?',
-            row.status === 'removed' ? 'removed' : 'expired', row.id);
+            current.status === 'removed' ? 'removed' : 'expired', row.id);
         }
+      } catch (error) {
+        console.error('Classroom attachment cleanup failed', error);
+        this.sql.exec('UPDATE chat_attachments SET cleanup_at = ? WHERE id = ?', Date.now() + 60000, row.id);
       } finally {
         this.attachmentUploads.delete(row.id);
       }
@@ -548,6 +553,9 @@ export class ClassroomHub {
     }
     const { room, identity } = member;
     if (!identity.teacher && !lesson.studentAttachments) return jsonResponse(403, { error: '教師尚未開放學生上傳附件。' });
+    const canSend = () => !request.signal.aborted && this.members.get(token) === member && !lesson.closing &&
+      member.mediaRoom === lesson.mainMedia && (identity.teacher || lesson.studentAttachments);
+    const roomChanged = () => jsonResponse(409, { error: '課堂狀態已變更。附件尚未送出。' });
     let data;
     try {
       data = JSON.parse(decodeURIComponent(request.headers.get('X-Chat-Message') ?? ''));
@@ -581,6 +589,7 @@ export class ClassroomHub {
       const bytes = await readAttachmentBytes(request, size);
       const mime = bytes && recognizeAttachment(filename, bytes);
       if (!mime) return jsonResponse(415, { error: '請上傳支援的圖片、PDF 或 Office 文件，並確認檔案完整。' });
+      if (!canSend()) return roomChanged();
       const now = Date.now();
       const charge = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS total FROM chat_attachments WHERE room = ?', room.id).toArray()[0].total;
       if (!previous && charge + size > classroomAttachmentLimit) return jsonResponse(413, { error: '這堂課的附件已達 200 MB 上限。' });
@@ -591,12 +600,10 @@ export class ClassroomHub {
         return jsonResponse(415, { error: '重試時請選擇原先的檔案。' });
       }
       await this.scheduleAttachmentCleanup();
+      if (!canSend()) return roomChanged();
       const stored = await this.env.CHAT_ATTACHMENTS.put(attachmentKey(room.id, id), bytes);
       if (!stored) return jsonResponse(503, { error: '附件暫時無法儲存，請重試。' });
-      if (request.signal.aborted || this.members.get(token) !== member || lesson.closing || member.mediaRoom !== lesson.mainMedia ||
-          (!identity.teacher && !lesson.studentAttachments)) {
-        return jsonResponse(409, { error: '課堂狀態已變更。附件尚未送出。' });
-      }
+      if (!canSend()) return roomChanged();
       const row = getAttachment(this.sql, id);
       const attachment = publicAttachment({ ...row, status: 'ready' });
       return await this.handleClassroom('/class-chat', member, data, attachment);
@@ -616,7 +623,8 @@ export class ClassroomHub {
     const live = member && member.room.id === row?.room && member.room.lesson && !member.room.lesson.closing &&
       (!fixed || member.room.lesson.fixed);
     const archive = row && row.room === data.room && await authorizedArchive(this.sql, data.room, data.resume);
-    if (!row || row.status === 'pending' || (!archive && (!live || (withdraw && !member.identity.teacher)))) {
+    if (!row || row.status === 'pending' || row.status === 'purging' ||
+        ((!archive || archive.trashedAt) && (!live || (withdraw && !member.identity.teacher)))) {
       return jsonResponse(403, { error: '無法存取這個附件。' });
     }
     if (withdraw) {
@@ -634,7 +642,9 @@ export class ClassroomHub {
     }
     if (publicAttachment(row).status !== 'ready') return jsonResponse(410, { error: '附件已撤下或到期。' });
     const object = await this.env.CHAT_ATTACHMENTS.get(attachmentKey(row.room, row.id));
-    if (!object || publicAttachment(getAttachment(this.sql, row.id)).status !== 'ready') {
+    const current = getAttachment(this.sql, row.id);
+    if (!object || !current || publicAttachment(current).status !== 'ready' ||
+        (!live && chatArchiveInfo(this.sql, row.room)?.trashedAt)) {
       return jsonResponse(410, { error: '附件已撤下或到期。' });
     }
     return new Response(object.body, { headers: {
@@ -642,6 +652,40 @@ export class ClassroomHub {
       'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(row.filename).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16)),
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox',
     } });
+  }
+
+  async manageArchive(data) {
+    const { room, resume, action } = data;
+    if (!['trash', 'restore', 'purge'].includes(action)) return jsonResponse(400, { error: '無效的課堂紀錄操作。' });
+    const archive = await authorizedArchive(this.sql, room, resume);
+    if (!archive) return jsonResponse(403, { error: '只有開課教師可以管理課堂紀錄。' });
+    if (this.rooms.get(room)?.lesson) return jsonResponse(409, { error: '請先結束課堂，再管理這筆紀錄。' });
+    if (action === 'trash') {
+      const trashedAt = archive.trashedAt ?? Date.now();
+      this.sql.exec('INSERT OR IGNORE INTO classroom_archive_trash (room, trashed_at) VALUES (?, ?)', room, trashedAt);
+      return jsonResponse(200, { trashedAt });
+    }
+    if (action === 'restore') {
+      this.sql.exec('DELETE FROM classroom_archive_trash WHERE room = ?', room);
+      return jsonResponse(200, { trashedAt: null });
+    }
+    if (!archive.trashedAt || data.confirm !== true) {
+      return jsonResponse(409, { error: '請在垃圾桶確認要永久刪除這堂課。' });
+    }
+    const files = this.sql.exec('SELECT id FROM chat_attachments WHERE room = ? AND cleanup_at IS NOT NULL LIMIT 1', room).toArray();
+    if (files.length && !this.env.CHAT_ATTACHMENTS) return jsonResponse(503, { error: '附件儲存暫時無法使用，請稍後再試。' });
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec('DELETE FROM chat_attachments WHERE room = ? AND cleanup_at IS NULL', room);
+      this.sql.exec(`UPDATE chat_attachments SET status = 'purging', cleanup_at = ?, owner = '',
+        filename = '', mime = '', size = 0, expires_at = 0 WHERE room = ?`, Date.now(), room);
+      this.sql.exec('DELETE FROM chat_messages WHERE room = ?', room);
+      this.sql.exec('DELETE FROM classroom_activities WHERE room = ?', room);
+      this.sql.exec('DELETE FROM classroom_archive_trash WHERE room = ?', room);
+      this.sql.exec('DELETE FROM chat_archives WHERE room = ?', room);
+    });
+    this.endedClasses.delete(room);
+    if (files.length) await this.scheduleAttachmentCleanup();
+    return jsonResponse(200, { deleted: true });
   }
 
   async handleClassroom(path, member, data, attachment) {
@@ -945,6 +989,7 @@ export class ClassroomHub {
       '/enter', '/events', '/signal', '/leave', '/media', '/media-state', '/moderate',
       '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout',
       '/class-chat-file-read', '/class-chat-file-remove',
+      '/class-history-manage',
     ].includes(path)) {
       return jsonResponse(404, { error: '找不到頁面。' });
     }
@@ -978,8 +1023,12 @@ export class ClassroomHub {
     }
     if (path === '/class-chat-export') {
       const archive = await exportChat(this.sql, data.room, data.resume, data.scope);
+      if (archive && (data.scope === 'library' || data.scope === 'history')) {
+        archive.active = Boolean(this.rooms.get(data.room)?.lesson);
+      }
       return archive ? jsonResponse(200, archive) : jsonResponse(403, { error: '只有開課教師可以查看課堂紀錄。' });
     }
+    if (path === '/class-history-manage') return this.manageArchive(data);
     if (path === '/class-chat-file-read' || path === '/class-chat-file-remove') {
       return this.accessAttachment(data, fixed, path === '/class-chat-file-remove');
     }

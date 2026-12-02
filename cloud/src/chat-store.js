@@ -25,6 +25,10 @@ export function ensureChatSchema(sql) {
       teacher_hash TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS classroom_archive_trash (
+      room TEXT PRIMARY KEY,
+      trashed_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS chat_messages (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       id TEXT NOT NULL UNIQUE,
@@ -78,9 +82,11 @@ export async function createChatArchive(sql, room, title, teacherResume) {
 
 export function chatArchiveInfo(sql, room) {
   if (typeof room !== 'string' || !roomPattern.test(room)) return null;
-  const rows = sql.exec('SELECT title, teacher_hash FROM chat_archives WHERE room = ?', room).toArray();
+  const rows = sql.exec(`SELECT title, teacher_hash, created_at, trashed_at
+    FROM chat_archives LEFT JOIN classroom_archive_trash USING (room) WHERE chat_archives.room = ?`, room).toArray();
   if (!rows.length) return null;
-  return { title: rows[0].title, teacherHash: rows[0].teacher_hash };
+  const { title, teacher_hash: teacherHash, created_at: createdAt, trashed_at: trashedAt } = rows[0];
+  return { title, teacherHash, createdAt, trashedAt };
 }
 
 export function appendChat(sql, room, message) {
@@ -97,10 +103,10 @@ export function appendChat(sql, room, message) {
 }
 
 export async function authorizedArchive(sql, room, resume) {
-  if (typeof resume !== 'string' || !resumePattern.test(resume)) return null;
+  if (typeof room !== 'string' || !roomPattern.test(room) || typeof resume !== 'string' || !resumePattern.test(resume)) return null;
+  const candidateHash = await sha256Hex(resume);
   const archive = chatArchiveInfo(sql, room);
   if (!archive) return null;
-  const candidateHash = await sha256Hex(resume);
   let diff = archive.teacherHash.length ^ candidateHash.length;
   for (let i = 0; i < Math.min(archive.teacherHash.length, candidateHash.length); i++) {
     diff |= archive.teacherHash.charCodeAt(i) ^ candidateHash.charCodeAt(i);
@@ -112,9 +118,11 @@ export async function authorizedArchive(sql, room, resume) {
 export async function exportChat(sql, room, resume, scope) {
   const archive = await authorizedArchive(sql, room, resume);
   if (!archive) return null;
+  if (scope === 'library') return { title: archive.title, createdAt: archive.createdAt, trashedAt: archive.trashedAt };
+  if (archive.trashedAt) return null;
   const metadata = { title: archive.title };
   if (scope === 'summary' || scope === 'history') {
-    metadata.createdAt = sql.exec('SELECT created_at FROM chat_archives WHERE room = ?', room).toArray()[0]?.created_at;
+    metadata.createdAt = archive.createdAt;
   }
   if (scope === 'summary') return metadata;
   const attachments = new Map(sql.exec('SELECT * FROM chat_attachments WHERE room = ? AND status != ?', room, 'pending')

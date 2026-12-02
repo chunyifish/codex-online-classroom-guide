@@ -88,17 +88,13 @@
       </div>
     </form>
     <aside class="teacher-tools" aria-label="教師工具">
-      <div class="teacher-tools-head">
-        <h2>課前工具</h2>
-      </div>
+      <h2 class="teacher-tools-heading">課前工具</h2>
       <div class="teacher-tools-actions">
-        <button id="prepare-poll" type="button" hidden>準備單題投票</button>
-        <button id="prepare-cloud" type="button" aria-haspopup="dialog" hidden>準備文字雲</button>
-        <button id="prepare-breakout" type="button" aria-haspopup="dialog" hidden>準備分組討論</button>
-        <a id="show-class-history" class="control-button" href="/ntputec/teacher/history" hidden>課堂紀錄</a>
-        <button id="last-chat-export" type="button" hidden>下載上次開課留言</button>
+        <button id="prepare-poll" type="button" aria-haspopup="dialog" hidden>單題投票</button>
+        <button id="prepare-cloud" type="button" aria-haspopup="dialog" hidden>文字雲</button>
+        <button id="prepare-breakout" type="button" aria-haspopup="dialog" hidden>分組討論</button>
       </div>
-      <p class="teacher-tools-note">課堂錄影會直接儲存在本機下載資料夾。</p>
+      <a id="show-class-history" class="control-button" href="/ntputec/teacher/history" hidden>課堂紀錄</a>
     </aside>
     </div>
     <p id="status" role="status" aria-live="polite"></p>
@@ -239,8 +235,12 @@
         <section id="chat-panel" aria-label="聊天室" hidden>
           <div class="panel-header">
             <h2>聊天室</h2>
-            <button id="close-chat" class="panel-close" type="button" aria-label="關閉聊天室">✕</button>
+            <div class="chat-header-actions">
+              <button id="select-chat-pin" type="button" aria-expanded="false" aria-controls="chat-pin-guide chat-messages" hidden>選擇置頂</button>
+              <button id="close-chat" class="panel-close" type="button" aria-label="關閉聊天室">✕</button>
+            </div>
           </div>
+          <p id="chat-pin-guide" class="chat-pin-guide" role="status" hidden>點選要置頂的一則留言。</p>
           <div id="pinned-announcement" class="pinned-announcement" role="region" aria-label="置頂教師公告" hidden>
             <div class="pinned-announcement-head">
               <span class="pinned-badge">置頂公告</span>
@@ -263,6 +263,7 @@
             <label for="chat-text" class="sr-only">留言</label>
             <div id="chat-file-tools" class="chat-file-tools" hidden>
               <button id="choose-chat-file" type="button">附加檔案</button>
+              <span class="chat-file-hint">也可在留言框貼上圖片</span>
               <input id="chat-file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.pptx,.xlsx" hidden>
               <div id="chat-file-selection" hidden>
                 <img id="chat-file-preview" alt="" hidden>

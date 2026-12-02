@@ -499,3 +499,74 @@ test('全班聊天室附件具備教師控制、重試去重、歷史權限與�
   assert.equal(objects.size, 0);
   await restarted.fetch(new Request(origin + '/ntputec/class-end', { method: 'POST', body: JSON.stringify({ token: nextTeacher.token }) }));
 });
+
+test('教師可還原已結束的課堂，永久刪除會清除紀錄及 R2 附件', async () => {
+  const objects = new Map();
+  const bucket = {
+    async put(key, bytes) { objects.set(key, bytes); return {}; },
+    async get(key) { return objects.has(key) ? { body: objects.get(key) } : null; },
+    async delete(key) { objects.delete(key); },
+  };
+  const { call, hub, storage } = createHarness(bucket);
+  const origin = 'https://example.workers.dev';
+  const teacher = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', title: '預計清除的課堂', name: '教師',
+  })).json;
+  const student = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生' })).json;
+  const credential = { room: teacher.room, resume: teacher.resume };
+  const manage = (action, options = {}) => call('/ntputec/class-history-manage', 'POST', { ...credential, action, ...options });
+  const history = (scope = 'history') => call('/ntputec/class-chat-export', 'POST', { ...credential, scope });
+  assert.equal((await manage('trash')).status, 409);
+  assert.equal((await manage('trash', { resume: student.resume })).status, 403);
+  assert.equal((await history('library')).json.active, true);
+  const poll = await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, action: 'publish', question: '試教進度', options: ['完成', '未完成'],
+  });
+  assert.equal(poll.status, 200);
+  const id = crypto.randomUUID();
+  const pdf = Buffer.from('%PDF-1.7\n%%EOF');
+  const upload = await hub.fetch(new Request(origin + '/ntputec/class-chat-file', {
+    method: 'POST', body: pdf, headers: {
+      'X-Classroom-Token': teacher.token,
+      'X-Chat-Message': encodeURIComponent(JSON.stringify({ id, text: '課堂講義', filename: '講義.pdf', size: pdf.length })),
+    },
+  }));
+  assert.equal(upload.status, 200);
+  await call('/ntputec/class-end', 'POST', { token: teacher.token });
+  assert.equal((await manage('purge', { confirm: true })).status, 409);
+  const trashed = await manage('trash');
+  assert.ok(trashed.json.trashedAt > 0);
+  assert.equal((await history('library')).json.trashedAt, trashed.json.trashedAt);
+  assert.equal((await history()).status, 403);
+  assert.equal((await history()).json.messages, undefined);
+  const read = () => hub.fetch(new Request(origin + '/ntputec/class-chat-file-read', {
+    method: 'POST', body: JSON.stringify({ ...credential, id }),
+  }));
+  assert.equal((await read()).status, 403);
+  assert.equal((await manage('restore')).json.trashedAt, null);
+  const restored = await history();
+  assert.equal(restored.json.messages[0].text, '課堂講義');
+  assert.equal(restored.json.activities[0].question, '試教進度');
+  assert.equal((await read()).status, 200);
+
+  const separate = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', title: '要保留的課堂', name: '教師',
+  })).json;
+  await call('/ntputec/class-end', 'POST', { token: separate.token });
+  await manage('trash');
+  assert.equal((await manage('purge')).status, 409);
+  assert.equal((await manage('purge', { confirm: true })).json.deleted, true);
+  assert.equal((await history('library')).status, 403);
+  assert.equal((await manage('restore')).status, 403);
+  assert.equal((await read()).status, 403);
+  assert.deepEqual(storage.sql.exec('SELECT id FROM chat_messages WHERE room = ?', teacher.room).toArray(), []);
+  assert.deepEqual(storage.sql.exec('SELECT id FROM classroom_activities WHERE room = ?', teacher.room).toArray(), []);
+  const cleanup = storage.sql.exec('SELECT status, filename FROM chat_attachments WHERE id = ?', id).toArray()[0];
+  assert.equal(cleanup.status, 'purging');
+  assert.equal(cleanup.filename, '');
+  await hub.alarm();
+  assert.equal(objects.size, 0);
+  assert.deepEqual(storage.sql.exec('SELECT id FROM chat_attachments WHERE id = ?', id).toArray(), []);
+  assert.equal((await call('/ntputec/class-chat-export', 'POST', { room: separate.room, resume: separate.resume, scope: 'history' })).json.title,
+    '要保留的課堂');
+});

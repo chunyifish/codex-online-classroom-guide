@@ -68,7 +68,6 @@ view['room-type'].onchange = () => {
 
 const archivePrefix = apiPrefix === '/tec' ? 'classroom-chat:tec:' : 'classroom-chat:';
 const archiveButtons = {
-  'last-chat-export': () => localStorage.getItem(archivePrefix + 'last'),
   'closed-chat-export': () => roomFromUrl,
   'live-chat-export': () => roomFromUrl,
 };
@@ -153,7 +152,6 @@ function useClassroomTitle() {
 }
 
 function configureTeacherTools(pollSupported = true) {
-  configureChatExport('last-chat-export');
   if (!pollSupported) return;
   for (const [id, kind] of [['prepare-cloud', 'word-cloud'], ['prepare-breakout', 'breakout']]) {
     view[id].hidden = false;
@@ -553,7 +551,6 @@ async function enterRoom() {
       if (lesson.archive) {
         try {
           localStorage.setItem(archivePrefix + room, resume);
-          localStorage.setItem(archivePrefix + 'last', room);
         } catch { /* The live classroom can continue without browser storage. */ }
         configureChatExport('live-chat-export');
       }

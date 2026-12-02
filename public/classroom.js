@@ -2,6 +2,9 @@ import { readActivityDraft } from './teacher-tools.js';
 import { attachmentCard, fileSize } from './attachments.js';
 
 const draftKey = 'classroom-poll-draft';
+const pastedImageExtensions = new Map([
+  ['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/webp', 'webp'],
+]);
 let temporaryDraft;
 
 const chatTimeFormat = new Intl.DateTimeFormat('zh-TW', {
@@ -137,6 +140,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
   let restorePanel;
   let unread = 0;
   let chatRequest;
+  let selectingPin = false;
   let selectedFile;
   let selectedUrl;
   let displayedPoll;
@@ -180,6 +184,9 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
   view['cloud-topic'].value = '';
   view['cloud-word'].value = '';
   view['chat-messages'].replaceChildren();
+  view['select-chat-pin'].hidden = !teacher;
+  view['select-chat-pin'].disabled = true;
+  view['select-chat-pin'].onclick = () => selectPin(!selectingPin);
   if (view['chat-announcement-bar']) {
     view['chat-announcement-bar'].hidden = !teacher;
     view['chat-as-announcement'].checked = false;
@@ -204,7 +211,17 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
       const isPinned = button.dataset.messageId === pinnedId;
       button.textContent = isPinned ? '已置頂' : '置頂';
       button.disabled = isPinned;
+      button.hidden = !selectingPin;
     }
+  }
+
+  function selectPin(enabled) {
+    selectingPin = enabled;
+    const toggle = view['select-chat-pin'];
+    toggle.textContent = enabled ? '取消選擇' : '選擇置頂';
+    toggle.setAttribute('aria-expanded', String(enabled));
+    view['chat-pin-guide'].hidden = !enabled;
+    syncPinnedButtons();
   }
 
   function renderPinnedAnnouncement(pinned) {
@@ -253,6 +270,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
 
   function showPanel(next) {
     panel = supported && !inBreakout ? next : null;
+    if (panel !== 'chat' && selectingPin) selectPin(false);
     view['lesson-activity'].hidden = !panel;
     view.meeting.classList.toggle('discussion-visible', Boolean(panel));
     view['chat-panel'].hidden = panel !== 'chat';
@@ -330,11 +348,16 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
       const isPinned = current.pinnedAnnouncement?.id === message.id;
       pinButton.textContent = isPinned ? '已置頂' : '置頂';
       pinButton.disabled = isPinned;
+      pinButton.hidden = !selectingPin;
       pinButton.onclick = () => run(pinButton, async () => {
         const result = await post('/class-chat', { action: 'pin', messageId: message.id });
+        if (closed) return;
+        selectPin(false);
         if (result?.type === 'classroom') render(result);
+        if (panel === 'chat') view['select-chat-pin'].focus();
       });
       meta.append(pinButton);
+      view['select-chat-pin'].disabled = false;
     }
     const text = document.createElement('p');
     text.className = 'chat-text';
@@ -578,6 +601,23 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
   });
   view['choose-chat-file'].onclick = () => view['chat-file'].click();
   view['remove-chat-file'].onclick = () => chooseFile();
+  view['chat-text'].onpaste = event => {
+    if (view['chat-file-tools'].hidden || view['chat-file'].disabled) return;
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+    const image = Array.from(clipboard.files).find(file => file.type.startsWith('image/')) ??
+      Array.from(clipboard.items).find(item => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
+    if (!image) return;
+    const extension = pastedImageExtensions.get(image.type);
+    if (!extension && clipboard.types.includes('text/plain')) return;
+    event.preventDefault();
+    if (!extension || image.size < 1 || image.size > 10 * 1024 ** 2) {
+      view['chat-file-status'].textContent = '請貼上 10 MB 以內的 JPG、PNG 或 WebP 圖片。';
+      return;
+    }
+    view['chat-file'].value = '';
+    chooseFile(new File([image], '貼上的圖片.' + extension, { type: image.type }));
+  };
   view['chat-file'].onchange = event => {
     const file = event.target.files[0];
     if (file && (file.size < 1 || file.size > 10 * 1024 ** 2 || !/\.(jpe?g|png|webp|pdf|docx|pptx|xlsx)$/i.test(file.name))) {
@@ -675,6 +715,9 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     },
     close() {
       closed = true;
+      selectPin(false);
+      view['select-chat-pin'].hidden = true;
+      view['select-chat-pin'].onclick = null;
       chooseFile();
       view['allow-student-attachments'].hidden = true;
       layoutObserver.disconnect();
@@ -694,6 +737,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
       }
       view['chat-form'].classList.remove('is-announcement-mode');
       view['chat-text'].onkeydown = null;
+      view['chat-text'].onpaste = null;
       if (view['unpin-announcement']) view['unpin-announcement'].onclick = null;
       for (const closeId of ['close-chat', 'close-poll-panel', 'close-cloud-panel']) {
         if (view[closeId]) view[closeId].onclick = null;

@@ -67,7 +67,12 @@ export function lessonRecording({ title, status, button, indicator, compact = fa
         download(new Blob(chunks, { type }), title, type.includes('mp4') ? '錄影.mp4' : '錄影.webm');
         status(recordingError ? '錄影中斷，已開始下載可用的片段。' : '已開始下載課堂錄影。');
       };
-      recorder.start(1000);
+      if (recorder.mimeType.startsWith('video/mp4') || mimeType?.startsWith('video/mp4')) {
+        // A timeslice switches Chromium to live MP4 output without the seek index.
+        recorder.start();
+      } else {
+        recorder.start(1000);
+      }
       updateInputs(video, mic);
       void context.resume().catch(() => status('無法錄製麥克風聲音，請檢查瀏覽器的音訊設定。'));
     } catch (error) {

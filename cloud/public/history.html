@@ -16,9 +16,13 @@
       </div>
       <a class="control-button" id="back-to-teacher" href="/ntputec/teacher">回教師開課頁</a>
     </header>
+    <p id="lesson-feedback" class="history-feedback" role="status" hidden></p>
     <div class="history-layout" id="history-layout">
       <aside class="history-list" aria-labelledby="history-list-title">
-        <h2 id="history-list-title">歷次課堂</h2>
+        <div class="history-list-heading">
+          <h2 id="history-list-title">歷次課堂</h2>
+          <button type="button" id="show-history-trash" aria-pressed="false" aria-controls="lessons">垃圾桶</button>
+        </div>
         <label for="lesson-search">搜尋課名</label>
         <input type="search" id="lesson-search" placeholder="輸入課名關鍵字" autocomplete="off">
         <label for="lesson-date">開課日期</label>
@@ -32,7 +36,12 @@
         <article id="lesson-detail" hidden>
           <header class="history-heading">
             <div><h2 id="lesson-title"></h2><time id="lesson-time"></time></div>
-            <button type="button" id="export-lesson">下載完整 JSON</button>
+            <div class="history-actions">
+              <button type="button" id="export-lesson">下載完整 JSON</button>
+              <button type="button" id="trash-lesson" class="history-danger">移到垃圾桶</button>
+              <button type="button" id="restore-lesson" hidden>還原課堂</button>
+              <button type="button" id="purge-lesson" class="history-danger" hidden>永久刪除</button>
+            </div>
           </header>
           <nav class="history-tabs" id="lesson-tabs" aria-label="紀錄類型">
             <button type="button" data-tab="overview" aria-current="page">總覽</button>
@@ -46,6 +55,17 @@
         </article>
       </section>
     </div>
+    <dialog id="purge-lesson-dialog" class="activity-panel teacher-dialog" aria-labelledby="purge-lesson-title">
+      <form method="dialog">
+        <h2 id="purge-lesson-title">永久刪除課堂紀錄？</h2>
+        <p id="purge-lesson-name"></p>
+        <p>這堂課的留言、投票、文字雲、分組紀錄與附件都會刪除，且無法還原。</p>
+        <div class="dialog-actions">
+          <button value="cancel" autofocus>取消</button>
+          <button value="delete" class="history-danger">確認永久刪除</button>
+        </div>
+      </form>
+    </dialog>
   </main>
 </body>
 </html>
