@@ -97,7 +97,10 @@
       <a id="show-class-history" class="control-button" href="/ntputec/teacher/history" hidden>課堂紀錄</a>
     </aside>
     </div>
-    <p id="status" role="status" aria-live="polite"></p>
+    <div id="status" role="status" aria-live="polite" data-tone="info" hidden>
+      <span id="status-text"></span>
+      <button id="status-dismiss" type="button" aria-label="關閉提示" hidden>✕</button>
+    </div>
     <section id="fixed-wait" class="activity-panel" aria-labelledby="fixed-wait-title" hidden>
       <h2 id="fixed-wait-title">正在查詢上課狀態…</h2>
       <p id="fixed-wait-detail" role="status">這是同步教室的固定學生入口。</p>

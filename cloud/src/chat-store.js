@@ -17,6 +17,36 @@ export async function timingSafeEqualStrings(left, right) {
   return diff === 0;
 }
 
+const HISTORY_TOKEN_TTL = 4 * 60 * 60 * 1000;
+
+async function signHistoryExpiry(secret, expiresAt) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(String(secret)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(`history:${expiresAt}`));
+  return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function issueHistoryToken(secret, now = Date.now(), ttlMs = HISTORY_TOKEN_TTL) {
+  const expiresAt = Math.floor(now + ttlMs);
+  const sig = await signHistoryExpiry(secret, expiresAt);
+  return `${expiresAt}.${sig}`;
+}
+
+export async function verifyHistoryToken(secret, token, now = Date.now()) {
+  if (typeof secret !== 'string' || !secret || typeof token !== 'string') return false;
+  const match = token.match(/^(\d{10,16})\.([0-9a-f]{64})$/);
+  if (!match) return false;
+  const expiresAt = Number(match[1]);
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) return false;
+  const expected = await signHistoryExpiry(secret, expiresAt);
+  return timingSafeEqualStrings(expected, match[2]);
+}
+
 export function ensureChatSchema(sql) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS chat_archives (
@@ -116,6 +146,18 @@ export function chatArchiveInfo(sql, room) {
   return { title, teacherHash, createdAt, trashedAt };
 }
 
+export function listChatArchives(sql) {
+  return sql.exec(`SELECT chat_archives.room, chat_archives.title, chat_archives.created_at, classroom_archive_trash.trashed_at
+    FROM chat_archives LEFT JOIN classroom_archive_trash USING (room)
+    ORDER BY chat_archives.created_at DESC`).toArray()
+    .map(row => ({
+      room: row.room,
+      title: row.title,
+      createdAt: row.created_at,
+      trashedAt: row.trashed_at ?? null,
+    }));
+}
+
 export function appendChat(sql, room, message) {
   sql.exec(
     'INSERT OR IGNORE INTO chat_messages (id, room, name, teacher, text, at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -142,8 +184,8 @@ export async function authorizedArchive(sql, room, resume) {
   return archive;
 }
 
-export async function exportChat(sql, room, resume, scope) {
-  const archive = await authorizedArchive(sql, room, resume);
+export async function exportChat(sql, room, resume, scope, options = {}) {
+  const archive = options.authorized ? chatArchiveInfo(sql, room) : await authorizedArchive(sql, room, resume);
   if (!archive) return null;
   if (scope === 'library') return { title: archive.title, createdAt: archive.createdAt, trashedAt: archive.trashedAt };
   if (archive.trashedAt) return null;

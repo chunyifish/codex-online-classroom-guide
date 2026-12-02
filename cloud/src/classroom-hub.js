@@ -5,9 +5,12 @@ import {
   createChatArchive,
   ensureChatSchema,
   exportChat,
+  issueHistoryToken,
+  listChatArchives,
   saveActivity,
   saveCaption,
   timingSafeEqualStrings,
+  verifyHistoryToken,
 } from './chat-store.js';
 import {
   attachmentIdPattern, attachmentKey, attachmentLimit, attachmentRetention, classroomAttachmentLimit,
@@ -624,13 +627,41 @@ export class ClassroomHub {
     }
   }
 
+  async authorizedHistoryAdmin(data, fixed) {
+    if (!fixed || !this.env.MEETING_FIXED_TEACHER_CODE || !data?.historyToken) return false;
+    return verifyHistoryToken(this.env.MEETING_FIXED_TEACHER_CODE, data.historyToken);
+  }
+
+  async listArchives(data, fixed) {
+    const secret = this.env.MEETING_FIXED_TEACHER_CODE;
+    if (!fixed || !secret) {
+      return jsonResponse(403, { error: '此教室未啟用教師密碼查詢全部紀錄。' });
+    }
+    let historyToken = null;
+    if (typeof data.historyToken === 'string' && await verifyHistoryToken(secret, data.historyToken)) {
+      historyToken = data.historyToken;
+    } else if (typeof data.teacherCode === 'string' && await timingSafeEqualStrings(secret, data.teacherCode)) {
+      historyToken = await issueHistoryToken(secret);
+    } else {
+      return jsonResponse(403, { error: '請輸入正確的教師開課密碼。' });
+    }
+    const lessons = listChatArchives(this.sql).map(item => ({
+      ...item,
+      active: Boolean(this.rooms.get(item.room)?.lesson),
+    }));
+    return jsonResponse(200, { historyToken, lessons });
+  }
+
   async accessAttachment(data, fixed, withdraw = false) {
     if (!this.env.CHAT_ATTACHMENTS) return jsonResponse(503, { error: '附件服務尚未開放。' });
     const row = getAttachment(this.sql, data.id);
     const member = this.members.get(data.token);
     const live = member && member.room.id === row?.room && member.room.lesson && !member.room.lesson.closing &&
       (!fixed || member.room.lesson.fixed);
-    const archive = row && row.room === data.room && await authorizedArchive(this.sql, data.room, data.resume);
+    const admin = row && row.room === data.room && await this.authorizedHistoryAdmin(data, fixed);
+    const archive = row && row.room === data.room && (admin
+      ? chatArchiveInfo(this.sql, data.room)
+      : await authorizedArchive(this.sql, data.room, data.resume));
     if (!row || row.status === 'pending' || row.status === 'purging' ||
         ((!archive || archive.trashedAt) && (!live || (withdraw && !member.identity.teacher)))) {
       return jsonResponse(403, { error: '無法存取這個附件。' });
@@ -665,10 +696,11 @@ export class ClassroomHub {
     } });
   }
 
-  async manageArchive(data) {
+  async manageArchive(data, fixed = false) {
     const { room, resume, action } = data;
     if (!['trash', 'restore', 'purge'].includes(action)) return jsonResponse(400, { error: '無效的課堂紀錄操作。' });
-    const archive = await authorizedArchive(this.sql, room, resume);
+    const admin = await this.authorizedHistoryAdmin(data, fixed);
+    const archive = admin ? chatArchiveInfo(this.sql, room) : await authorizedArchive(this.sql, room, resume);
     if (!archive) return jsonResponse(403, { error: '只有開課教師可以管理課堂紀錄。' });
     if (this.rooms.get(room)?.lesson) return jsonResponse(409, { error: '請先結束課堂，再管理這筆紀錄。' });
     if (action === 'trash') {
@@ -1176,7 +1208,7 @@ export class ClassroomHub {
       '/enter', '/events', '/signal', '/leave', '/media', '/media-state', '/moderate',
       '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout', '/class-caption',
       '/class-chat-file-read', '/class-chat-file-remove',
-      '/class-history-manage',
+      '/class-history-list', '/class-history-manage',
     ].includes(path)) {
       return jsonResponse(404, { error: '找不到頁面。' });
     }
@@ -1208,14 +1240,16 @@ export class ClassroomHub {
       return jsonResponse(200, lesson ? { title: lesson.title, ended: false }
         : ended ? { title: ended, ended: true } : {});
     }
+    if (path === '/class-history-list') return this.listArchives(data, fixed);
     if (path === '/class-chat-export') {
-      const archive = await exportChat(this.sql, data.room, data.resume, data.scope);
+      const admin = await this.authorizedHistoryAdmin(data, fixed);
+      const archive = await exportChat(this.sql, data.room, data.resume, data.scope, { authorized: admin });
       if (archive && (data.scope === 'library' || data.scope === 'history')) {
         archive.active = Boolean(this.rooms.get(data.room)?.lesson);
       }
       return archive ? jsonResponse(200, archive) : jsonResponse(403, { error: '只有開課教師可以查看課堂紀錄。' });
     }
-    if (path === '/class-history-manage') return this.manageArchive(data);
+    if (path === '/class-history-manage') return this.manageArchive(data, fixed);
     if (path === '/class-chat-file-read' || path === '/class-chat-file-remove') {
       return this.accessAttachment(data, fixed, path === '/class-chat-file-remove');
     }

@@ -14,21 +14,55 @@
         <span class="classroom-brand-unit" id="classroom-brand-unit">同步教室</span>
         <h1>課堂紀錄</h1>
       </div>
-      <a class="control-button" id="back-to-teacher" href="/ntputec/teacher">回教師開課頁</a>
+      <div class="history-top-actions">
+        <span id="all-lessons-badge" class="history-badge" hidden>已顯示全部課堂</span>
+        <button type="button" id="toggle-all-lessons">查看全部課堂</button>
+        <button type="button" id="lock-all-lessons" hidden>鎖定全部課堂</button>
+        <a class="control-button" id="back-to-teacher" href="/ntputec/teacher">回教師開課頁</a>
+      </div>
     </header>
+    <form id="teacher-unlock-form" class="history-unlock-bar" hidden>
+      <div class="history-unlock-copy">
+        <strong>載入跨裝置所有歷史課堂</strong>
+        <small>輸入教師開課密碼，即可查看此教室在伺服器保存的所有課堂紀錄（僅於此分頁有效）。</small>
+      </div>
+      <div class="history-unlock-controls">
+        <div class="password-field">
+          <input id="history-teacher-code" type="password" autocomplete="off" placeholder="請輸入教師開課密碼" aria-label="教師開課密碼" required>
+          <button id="toggle-history-code" class="password-toggle" type="button" aria-label="顯示密碼" aria-pressed="false">顯示</button>
+        </div>
+        <button id="unlock-all-lessons" class="primary" type="submit">載入全部</button>
+        <button id="cancel-unlock" type="button">取消</button>
+      </div>
+      <p id="unlock-error" class="history-unlock-error" role="alert" hidden></p>
+    </form>
     <p id="lesson-feedback" class="history-feedback" role="status" hidden></p>
     <div class="history-layout" id="history-layout">
       <aside class="history-list" aria-labelledby="history-list-title">
         <div class="history-list-heading">
-          <h2 id="history-list-title">歷次課堂</h2>
+          <div class="history-list-title-wrap">
+            <h2 id="history-list-title">歷次課堂</h2>
+            <span id="lesson-count" class="history-count"></span>
+          </div>
           <button type="button" id="show-history-trash" aria-pressed="false" aria-controls="lessons">垃圾桶</button>
         </div>
-        <label for="lesson-search">搜尋課名</label>
-        <input type="search" id="lesson-search" placeholder="輸入課名關鍵字" autocomplete="off">
-        <label for="lesson-date">開課日期</label>
-        <input type="date" id="lesson-date">
+        <div class="history-filters">
+          <div class="history-filter-field">
+            <label for="lesson-search">搜尋課名</label>
+            <input type="search" id="lesson-search" placeholder="輸入課名關鍵字" autocomplete="off">
+          </div>
+          <div class="history-filter-field">
+            <label for="lesson-date">開課日期</label>
+            <input type="date" id="lesson-date">
+          </div>
+          <button type="button" id="clear-lesson-filters" class="history-clear-filter" hidden>清除篩選</button>
+        </div>
         <p id="lesson-list-status" role="status">正在讀取課堂…</p>
         <ul id="lessons"></ul>
+        <div id="history-scope-note" class="history-scope-note">
+          <span>僅顯示此瀏覽器開課紀錄</span>
+          <button type="button" id="scope-unlock-btn" class="history-inline-link">載入全部課堂</button>
+        </div>
       </aside>
       <section class="history-workspace" aria-label="課堂明細">
         <button type="button" id="show-lesson-list">返回課堂清單</button>

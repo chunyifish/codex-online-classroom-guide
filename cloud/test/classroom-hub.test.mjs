@@ -3,6 +3,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { ClassroomHub } from '../src/classroom-hub.js';
 import { CAPTION_LANGUAGES, refineCaption } from '../src/caption.js';
+import { issueHistoryToken, verifyHistoryToken } from '../src/chat-store.js';
 import { createRealtimeSession, generateIceServers } from '../src/realtime.js';
 import worker from '../src/worker.js';
 
@@ -835,4 +836,116 @@ test('即時字幕權限、草稿到五語精修、失敗降級、分組隔離�
   });
   assert.equal(purged.json.deleted, true);
   assert.deepEqual(storage.sql.exec('SELECT id FROM class_captions WHERE room = ?', teacher.room).toArray(), []);
+});
+
+test('教師開課密碼可跨裝置列出所有歷史課堂，並以短期權杖檢視、讀檔與管理', async () => {
+  const objects = new Map();
+  const bucket = {
+    async put(key, bytes) { objects.set(key, bytes.slice()); return {}; },
+    async get(key) { return objects.has(key) ? { body: objects.get(key) } : null; },
+    async delete(key) { objects.delete(key); },
+  };
+  const { call, hub } = createHarness(bucket);
+  const origin = 'https://example.workers.dev';
+
+  // 開設第一堂課、學生發言與教師上傳附件後下課
+  const lesson1 = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '張老師', title: '第一堂教育心理學',
+  })).json;
+  const student1 = (await call('/ntputec/enter', 'POST', {
+    room: lesson1.room, name: '學生甲',
+  })).json;
+  await call('/ntputec/class-chat', 'POST', {
+    token: student1.token, id: crypto.randomUUID(), text: '第一堂留言內容',
+  });
+  const fileMsgId = crypto.randomUUID();
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZXDsAAAAASUVORK5CYII=', 'base64');
+  const uploadRes = await hub.fetch(new Request(origin + '/ntputec/class-chat-file', {
+    method: 'POST',
+    body: pngBytes,
+    headers: {
+      'X-Classroom-Token': lesson1.token,
+      'X-Chat-Message': encodeURIComponent(JSON.stringify({
+        id: fileMsgId, text: '第一堂附圖', filename: 'slide.png', size: pngBytes.length,
+      })),
+    },
+  }));
+  assert.equal(uploadRes.status, 200);
+  await call('/ntputec/class-end', 'POST', { token: lesson1.token });
+
+  // 開設第二堂課（保持進行中）
+  const lesson2 = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '張老師', title: '第二堂教學評量',
+  })).json;
+
+  // 錯誤密碼與非固定入口皆被拒絕
+  const wrongPass = await call('/ntputec/class-history-list', 'POST', { teacherCode: 'wrong-pass' });
+  assert.equal(wrongPass.status, 403);
+  const nonFixed = await call('/class-history-list', 'POST', { teacherCode: 'secret-pass' });
+  assert.equal(nonFixed.status, 403);
+
+  // 正確教師密碼取得短期權杖與所有歷次課堂
+  const listed = await call('/ntputec/class-history-list', 'POST', { teacherCode: 'secret-pass' });
+  assert.equal(listed.status, 200);
+  assert.ok(listed.json.historyToken);
+  assert.equal(listed.json.lessons.length, 2);
+  const rooms = listed.json.lessons.map(item => item.room);
+  assert.ok(rooms.includes(lesson1.room));
+  assert.ok(rooms.includes(lesson2.room));
+  assert.equal(listed.json.lessons.find(item => item.room === lesson2.room).active, true);
+  assert.equal(listed.json.lessons.find(item => item.room === lesson1.room).active, false);
+
+  const historyToken = listed.json.historyToken;
+
+  // 用有效 historyToken 可再次刷新清單
+  const refreshed = await call('/ntputec/class-history-list', 'POST', { historyToken });
+  assert.equal(refreshed.status, 200);
+  assert.equal(refreshed.json.lessons.length, 2);
+
+  // 跨裝置不帶單堂 resume，只靠 historyToken 即可查看歷史明細與下載附件
+  const detail = await call('/ntputec/class-chat-export', 'POST', {
+    room: lesson1.room, scope: 'history', historyToken,
+  });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.json.title, '第一堂教育心理學');
+  assert.equal(detail.json.messages.length, 2);
+
+  const readAttachment = await hub.fetch(new Request(origin + '/ntputec/class-chat-file-read', {
+    method: 'POST',
+    body: JSON.stringify({ room: lesson1.room, id: fileMsgId, historyToken }),
+  }));
+  assert.equal(readAttachment.status, 200);
+  assert.equal(readAttachment.headers.get('Content-Type'), 'image/png');
+  assert.equal(objects.size, 1);
+
+  // 偽造與過期 historyToken 一律被拒
+  const forged = await call('/ntputec/class-chat-export', 'POST', {
+    room: lesson1.room, scope: 'history', historyToken: '9999999999999.' + '0'.repeat(64),
+  });
+  assert.equal(forged.status, 403);
+
+  const expiredToken = await issueHistoryToken('secret-pass', Date.now() - 10_000, 1_000);
+  assert.equal(await verifyHistoryToken('secret-pass', expiredToken), false);
+  const expiredRes = await call('/ntputec/class-history-list', 'POST', { historyToken: expiredToken });
+  assert.equal(expiredRes.status, 403);
+
+  // 使用 historyToken 管理已結束課堂（垃圾桶 → 還原），且保護進行中課堂回 409
+  const activeTrash = await call('/ntputec/class-history-manage', 'POST', {
+    room: lesson2.room, action: 'trash', historyToken,
+  });
+  assert.equal(activeTrash.status, 409);
+
+  const trashed = await call('/ntputec/class-history-manage', 'POST', {
+    room: lesson1.room, action: 'trash', historyToken,
+  });
+  assert.equal(trashed.status, 200);
+  assert.ok(trashed.json.trashedAt);
+
+  const restored = await call('/ntputec/class-history-manage', 'POST', {
+    room: lesson1.room, action: 'restore', historyToken,
+  });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.json.trashedAt, null);
+
+  await call('/ntputec/class-end', 'POST', { token: lesson2.token });
 });

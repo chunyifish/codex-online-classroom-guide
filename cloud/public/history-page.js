@@ -4,6 +4,7 @@ import { download } from './download.js';
 const view = Object.fromEntries([...document.querySelectorAll('[id]')].map(node => [node.id, node]));
 const prefix = location.pathname.startsWith('/tec/') ? '/tec' : '/ntputec';
 const credentialsPrefix = prefix === '/tec' ? 'classroom-chat:tec:' : 'classroom-chat:';
+const historyTokenKey = 'classroom-history-token:' + prefix;
 const zone = 'Asia/Taipei';
 const time = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 'short', timeZone: zone });
 const day = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: zone });
@@ -20,6 +21,7 @@ const captionLanguages = [
   ['th', 'ภาษาไทย'],
 ];
 const captionLangLabels = Object.fromEntries(captionLanguages.slice(1));
+let localLessons = [];
 let lessons = [];
 let selected;
 let archive;
@@ -28,8 +30,23 @@ let request;
 let showingTrash = false;
 let managing = false;
 let pendingPurge;
+let historyToken = '';
+let allLessonsLoaded = false;
 
 view['back-to-teacher'].href = prefix + '/teacher';
+
+function readSavedHistoryToken() {
+  try { return sessionStorage.getItem(historyTokenKey) || ''; }
+  catch { return ''; }
+}
+
+function saveHistoryToken(token) {
+  historyToken = token || '';
+  try {
+    if (historyToken) sessionStorage.setItem(historyTokenKey, historyToken);
+    else sessionStorage.removeItem(historyTokenKey);
+  } catch { /* Continue with in-memory token when sessionStorage is unavailable. */ }
+}
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -53,7 +70,45 @@ async function post(path, data, signal) {
 }
 
 function credential(lesson = selected) {
-  return { room: lesson.room, resume: lesson.resume };
+  return {
+    room: lesson.room,
+    ...(lesson.resume ? { resume: lesson.resume } : {}),
+    ...(historyToken ? { historyToken } : {}),
+  };
+}
+
+function mergeLessons(localList, remoteList = []) {
+  const byRoom = new Map();
+  for (const item of localList) byRoom.set(item.room, { ...item });
+  for (const item of remoteList) {
+    const existing = byRoom.get(item.room);
+    byRoom.set(item.room, { ...(existing ?? {}), ...item });
+  }
+  return [...byRoom.values()].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+function updateUnlockUi() {
+  view['all-lessons-badge'].hidden = !allLessonsLoaded;
+  view['toggle-all-lessons'].hidden = allLessonsLoaded;
+  view['lock-all-lessons'].hidden = !allLessonsLoaded;
+  view['history-scope-note'].hidden = allLessonsLoaded;
+}
+
+function openUnlockForm() {
+  view['unlock-error'].hidden = true;
+  view['unlock-error'].textContent = '';
+  view['teacher-unlock-form'].hidden = false;
+  view['history-teacher-code'].focus();
+}
+
+function closeUnlockForm() {
+  view['teacher-unlock-form'].hidden = true;
+  view['history-teacher-code'].value = '';
+  view['history-teacher-code'].type = 'password';
+  view['toggle-history-code'].textContent = '顯示';
+  view['toggle-history-code'].setAttribute('aria-pressed', 'false');
+  view['unlock-error'].hidden = true;
+  view['unlock-error'].textContent = '';
 }
 
 function exportText(name, text, type = 'text/plain') {
@@ -72,6 +127,9 @@ function exportCsv(name, rows) {
 function renderLessons() {
   const query = view['lesson-search'].value.trim().toLocaleLowerCase('zh-TW');
   const date = view['lesson-date'].value;
+  const activeCount = lessons.filter(lesson => !lesson.trashedAt).length;
+  const trashCount = lessons.length - activeCount;
+  const poolCount = showingTrash ? trashCount : activeCount;
   const visible = lessons.filter(lesson => {
     if (Boolean(lesson.trashedAt) !== showingTrash) return false;
     if (!lesson.title.toLocaleLowerCase('zh-TW').includes(query)) return false;
@@ -79,16 +137,28 @@ function renderLessons() {
     const parts = Object.fromEntries(day.formatToParts(lesson.createdAt).map(({ type, value }) => [type, value]));
     return `${parts.year}-${parts.month}-${parts.day}` === date;
   });
+  const filtering = Boolean(query || date);
+  view['clear-lesson-filters'].hidden = !filtering;
+  view['show-history-trash'].textContent = trashCount > 0 ? `垃圾桶 (${trashCount})` : '垃圾桶';
+  view['lesson-count'].textContent = poolCount === 0
+    ? ''
+    : filtering
+      ? `${visible.length} / ${poolCount} 堂`
+      : `共 ${poolCount} 堂`;
   view.lessons.replaceChildren(...visible.map(lesson => {
     const item = element('li');
+    const formattedTime = time.format(lesson.createdAt);
     const button = action('', () => selectLesson(lesson, true));
     button.setAttribute('aria-current', String(lesson === selected));
-    button.append(element('strong', lesson.title), element('small', time.format(lesson.createdAt)));
+    button.title = `${lesson.title} · ${formattedTime}`;
+    button.append(element('strong', lesson.title), element('small', formattedTime));
     item.append(button);
     return item;
   }));
-  view['lesson-list-status'].textContent = visible.length ? '' : query || date ? '找不到符合條件的課堂。'
-    : showingTrash ? '垃圾桶目前沒有課堂。' : '此瀏覽器尚無可查看的課堂。';
+  view['lesson-list-status'].textContent = visible.length ? '' : filtering ? '找不到符合條件的課堂。'
+    : showingTrash ? '垃圾桶目前沒有課堂。'
+      : allLessonsLoaded ? '目前尚無任何課堂紀錄。'
+        : '此瀏覽器尚無開課紀錄，可按「載入全部課堂」查詢其他裝置的紀錄。';
   return visible;
 }
 
@@ -176,10 +246,13 @@ async function changeArchive(operation, lesson = selected) {
     });
     if (operation === 'purge') {
       lessons = lessons.filter(item => item !== lesson);
+      localLessons = localLessons.filter(item => item.room !== lesson.room);
       try { localStorage.removeItem(credentialsPrefix + lesson.room); }
       catch { /* The server already deleted the record. */ }
     } else {
       lesson.trashedAt = result.trashedAt;
+      const localMatch = localLessons.find(item => item.room === lesson.room);
+      if (localMatch) localMatch.trashedAt = result.trashedAt;
     }
     if (selected === lesson) selectFirstLesson();
     else renderLessons();
@@ -430,6 +503,70 @@ function showTab(next, focusId) {
 for (const button of tabs) button.onclick = () => showTab(button.dataset.tab);
 view['lesson-search'].oninput = renderLessons;
 view['lesson-date'].onchange = renderLessons;
+view['clear-lesson-filters'].onclick = () => {
+  view['lesson-search'].value = '';
+  view['lesson-date'].value = '';
+  renderLessons();
+  view['lesson-search'].focus();
+};
+view['toggle-all-lessons'].onclick = () => {
+  if (view['teacher-unlock-form'].hidden) openUnlockForm();
+  else closeUnlockForm();
+};
+view['scope-unlock-btn'].onclick = openUnlockForm;
+view['cancel-unlock'].onclick = closeUnlockForm;
+view['toggle-history-code'].onclick = () => {
+  const input = view['history-teacher-code'];
+  const showing = input.type === 'text';
+  input.type = showing ? 'password' : 'text';
+  view['toggle-history-code'].textContent = showing ? '顯示' : '隱藏';
+  view['toggle-history-code'].setAttribute('aria-pressed', String(!showing));
+};
+view['lock-all-lessons'].onclick = () => {
+  saveHistoryToken('');
+  allLessonsLoaded = false;
+  updateUnlockUi();
+  lessons = mergeLessons(localLessons);
+  feedback('已切回僅顯示此瀏覽器的開課紀錄。');
+  const retained = selected && lessons.find(item => item.room === selected.room);
+  if (retained) void selectLesson(retained);
+  else selectFirstLesson();
+};
+view['teacher-unlock-form'].onsubmit = async event => {
+  event.preventDefault();
+  const teacherCode = view['history-teacher-code'].value;
+  if (!teacherCode) return;
+  view['unlock-all-lessons'].disabled = true;
+  view['unlock-error'].hidden = true;
+  try {
+    await loadAllLessons({ teacherCode });
+    closeUnlockForm();
+    feedback(`已載入全部課堂紀錄（共 ${lessons.length} 堂）。`);
+  } catch (error) {
+    view['unlock-error'].textContent = error.message;
+    view['unlock-error'].hidden = false;
+    view['history-teacher-code'].select();
+  } finally {
+    view['unlock-all-lessons'].disabled = false;
+  }
+};
+
+async function loadAllLessons({ teacherCode, token } = {}) {
+  const payload = token ? { historyToken: token } : { teacherCode };
+  const result = await post('/class-history-list', payload);
+  saveHistoryToken(result.historyToken);
+  allLessonsLoaded = true;
+  updateUnlockUi();
+  const previousRoom = selected?.room;
+  lessons = mergeLessons(localLessons, result.lessons ?? []);
+  const nextSelected = previousRoom && lessons.find(item => item.room === previousRoom && Boolean(item.trashedAt) === showingTrash);
+  if (nextSelected) {
+    selected = nextSelected;
+    renderLessons();
+  } else {
+    selectFirstLesson();
+  }
+}
 view['show-history-trash'].onclick = () => {
   showingTrash = !showingTrash;
   view['show-history-trash'].setAttribute('aria-pressed', String(showingTrash));
@@ -459,6 +596,7 @@ view['export-lesson'].onclick = () => exportText('課堂紀錄.json', JSON.strin
 
 async function loadLessons() {
   let unavailable = 0;
+  localLessons = [];
   try {
     const saved = Object.keys(localStorage).filter(key => key.startsWith(credentialsPrefix))
       .map(key => ({ room: key.slice(credentialsPrefix.length), resume: localStorage.getItem(key) }))
@@ -467,20 +605,31 @@ async function loadLessons() {
       const batch = saved.slice(index, index + 8);
       const results = await Promise.allSettled(batch.map(item => post('/class-chat-export', { ...item, scope: 'library' })));
       results.forEach((result, position) => {
-        if (result.status === 'fulfilled') lessons.push({ ...batch[position], ...result.value });
+        if (result.status === 'fulfilled') localLessons.push({ ...batch[position], ...result.value });
         else unavailable++;
       });
     }
   } catch {
     view['lesson-list-status'].textContent = '無法讀取此瀏覽器的開課紀錄。';
     view['lesson-status'].textContent = '';
-    return;
   }
-  lessons = lessons.sort((a, b) => b.createdAt - a.createdAt);
+  lessons = mergeLessons(localLessons);
+  const savedToken = readSavedHistoryToken();
+  if (savedToken) {
+    try {
+      await loadAllLessons({ token: savedToken });
+      return;
+    } catch {
+      saveHistoryToken('');
+      allLessonsLoaded = false;
+    }
+  }
+  updateUnlockUi();
   if (lessons.length) selectFirstLesson();
   else {
-    view['lesson-list-status'].textContent = unavailable ? '課堂紀錄暫時無法讀取。' : '此瀏覽器尚無可查看的課堂。';
-    view['lesson-status'].textContent = '';
+    renderLessons();
+    if (unavailable) view['lesson-list-status'].textContent = '課堂紀錄暫時無法讀取。';
+    view['lesson-status'].textContent = '此瀏覽器尚無開課紀錄。若要查詢其他裝置或瀏覽器開過的課，請按上方「查看全部課堂」並輸入教師開課密碼。';
   }
 }
 

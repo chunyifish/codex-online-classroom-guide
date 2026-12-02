@@ -1,5 +1,19 @@
 # PROGRESS
 
+## 2026-12-02 上課中浮動狀態提示與跨裝置課堂紀錄頁
+
+- **上課中狀態提示與頂部列精簡（方案 C）**（`public/index.html`、`public/app.js`、`public/style.css`，同步至 `cloud/public/`）：
+  - 上課中將 `#status` 改為頂部列正下方置中的浮動膠囊 Toast，完全不佔據頂部高度或推擠主畫面；一般操作回報（下載錄影、啟閉即時字幕、複製連結等）不攔截後方點擊並於 3.5 秒後自動淡出，警示／錯誤訊息改用淡紅警示樣式停留 8 秒（滑鼠懸停暫停計時）並附「✕」手動關閉鈕；大廳（開課／入班）頁仍維持於表單下方原位顯示。
+  - 頂部列課名旁的連線狀態（`#connection-detail`）在課堂連線正常時自動收斂為低調小綠點（滑鼠懸停保留完整提示文字），僅在切換影音或連線異常時展開警示文字。
+- **課堂紀錄頁版面優化與跨裝置全量課堂查詢（A + B）**（`cloud/src/chat-store.js`、`cloud/src/classroom-hub.js`、`cloud/public/history.html`、`cloud/public/history-page.js`、`public/style.css`）：
+  - 左側「歷次課堂」改為獨立捲動區＋緊湊卡片高度，筆電首屏即可直接顯示 7 堂以上，顯示總堂數／篩選筆數、`垃圾桶 (N)` 數量與一鍵「清除篩選」，捲動清單時右側課堂明細與 6 張總覽卡維持固定不跑位。
+  - 新增 `POST /class-history-list` 端點，驗證既有 `MEETING_FIXED_TEACHER_CODE` 後簽發 4 小時有效之無狀態 HMAC-SHA256 短期權杖（僅存於該分頁 `sessionStorage`，不寫入 `localStorage`，可隨時按「鎖定全部課堂」清除）；解鎖後可載入伺服器 SQLite 內跨裝置／跨瀏覽器所有歷史課堂，並支援檢視明細、下載附件、移至垃圾桶、還原與永久刪除（同時保留免輸密碼查看本機開課紀錄）。
+- **已驗證**：
+  - 使用者線上實測確認即時字幕、聊天室、課堂錄影下載等既有核心功能均正常。
+  - `npm --prefix cloud run sync-public` 與 `npm --prefix cloud test` 通過 **11/11**（新增第 11 項測試涵蓋錯誤密碼 403、非固定入口 403、跨裝置全量清單、短期權杖讀檔與管理、偽造與過期權杖 403，以及進行中課堂防誤刪 409）。
+  - 本機無頭 Edge（1280×760）實測通過：上課頂部列 43px 零位移、小綠點就緒狀態、浮動提示 3.5 秒自動淡出與手動關閉；課堂紀錄頁本機 3 堂→錯誤密碼阻擋→正確教師密碼解鎖全部 11 堂＋垃圾桶 2 堂、首屏顯示 7 堂且獨立捲動不影響右側明細。
+  - 已發布至 Cloudflare 正式站（Version ID `20c8a8ea-111a-4cbb-a8a3-7aef6c2d1b04`）：發布前確認 `/ntputec/fixed-class` 為 `{}` 空堂；發布後核對 `/ntputec/teacher`、`/ntputec`、`/ntputec/teacher/history` HTTP `200`、單位抬頭與校徽、新版元素就緒、未授權 `/ntputec/class-history-list` 回傳 `403`，且私有 R2 `CHAT_ATTACHMENTS` 與 6 組既有機密完整保留。
+
 ## 2026-12-02 即時字幕、Gemini 五語校對與課後逐字稿
 
 - 實作「Web Speech API（零延遲草稿）＋ Cloudflare Worker 串接 Gemini API（標點校對與中／英／日／越／泰五語翻譯）」兩段式即時字幕架構，並整合至課堂紀錄管理頁：

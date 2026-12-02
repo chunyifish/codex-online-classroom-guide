@@ -75,6 +75,10 @@ let classroomEntry = false;
 let showShareCamera = true;
 let fixedTimer;
 let copyConfirmationTimer;
+let statusTimer;
+let statusHideTimer;
+let statusRemaining = 0;
+let statusStartedAt = 0;
 
 const home = new URL(fixedTeacher ? '/ntputec/teacher' : fixedEntry ? '/ntputec' : '/', location.href);
 if (lightPreview) home.searchParams.set('theme', 'light');
@@ -301,13 +305,110 @@ async function configureEntry() {
   }
 }
 
-function status(message) {
-  view.status.textContent = message;
+const statusWarnPattern = /失敗|無法|錯誤|中斷|未取得|沒有|拒絕|暫停|權限|重試|不支援|靜音|密碼|尚未產生|請先|請輸入|請選擇|請重新|異常/;
+const quietConnectionMessages = new Set([
+  '已進入課堂。',
+  '已連上雲端多人影音伺服器。',
+  '已連上多人影音伺服器。',
+]);
+
+function hideStatusToast() {
+  clearTimeout(statusTimer);
+  clearTimeout(statusHideTimer);
+  statusTimer = null;
+  statusHideTimer = null;
+  statusRemaining = 0;
+  view.status.classList.remove('is-visible');
+  statusHideTimer = setTimeout(() => {
+    if (!view.status.classList.contains('is-visible')) {
+      view.status.hidden = true;
+      view['status-text'].textContent = '';
+    }
+  }, 240);
+}
+
+function scheduleStatusDismiss(duration) {
+  clearTimeout(statusTimer);
+  statusRemaining = duration;
+  statusStartedAt = Date.now();
+  statusTimer = setTimeout(() => hideStatusToast(), duration);
+}
+
+function positionStatusToast() {
+  const heading = view.meeting?.querySelector('.room-heading');
+  const bottom = heading ? Math.round(heading.getBoundingClientRect().bottom) : 0;
+  const topPx = bottom > 0 ? bottom + 8 : 50;
+  view.status.style.setProperty('--status-toast-top', `${topPx}px`);
+}
+
+if (view['status-dismiss']) {
+  view['status-dismiss'].onclick = () => hideStatusToast();
+}
+view.status.addEventListener('mouseenter', () => {
+  if (!view.status.classList.contains('status-toast') || !statusTimer) return;
+  clearTimeout(statusTimer);
+  statusTimer = null;
+  statusRemaining = Math.max(1500, statusRemaining - (Date.now() - statusStartedAt));
+});
+view.status.addEventListener('mouseleave', () => {
+  if (!view.status.classList.contains('status-toast') || view.status.hidden || statusTimer) return;
+  if (view.status.classList.contains('is-visible')) {
+    scheduleStatusDismiss(Math.max(1800, statusRemaining || 2500));
+  }
+});
+
+function status(message, options = {}) {
+  clearTimeout(statusTimer);
+  clearTimeout(statusHideTimer);
+  statusTimer = null;
+  statusHideTimer = null;
+  const text = String(message ?? '').trim();
+  if (!text) {
+    view.status.classList.remove('is-visible', 'status-toast');
+    view.status.hidden = true;
+    view['status-text'].textContent = '';
+    if (view['status-dismiss']) view['status-dismiss'].hidden = true;
+    return;
+  }
+  const inLiveRoom = Boolean(session);
+  const tone = options.tone || (statusWarnPattern.test(text) ? 'warn' : 'info');
+  view['status-text'].textContent = text;
+  view.status.dataset.tone = tone;
+  view.status.classList.toggle('status-toast', inLiveRoom);
+  if (view['status-dismiss']) view['status-dismiss'].hidden = !(inLiveRoom && tone === 'warn');
+  view.status.hidden = false;
+  if (inLiveRoom) {
+    positionStatusToast();
+    view.status.classList.remove('is-visible');
+    requestAnimationFrame(() => {
+      if (!view.status.hidden) view.status.classList.add('is-visible');
+    });
+    if (!options.persist) {
+      scheduleStatusDismiss(options.duration ?? (tone === 'warn' ? 8000 : 3500));
+    }
+  } else {
+    view.status.classList.add('is-visible');
+  }
 }
 
 function connectionDetail(message) {
-  if (view['connection-detail'].textContent !== message) {
-    view['connection-detail'].textContent = message;
+  const node = view['connection-detail'];
+  if (node.textContent !== message) node.textContent = message;
+  const text = String(message ?? '').trim();
+  if (!session?.classroom || !text) {
+    delete node.dataset.state;
+    node.removeAttribute('title');
+    return;
+  }
+  if (quietConnectionMessages.has(text)) {
+    node.dataset.state = 'ready';
+    node.title = '連線正常：' + text;
+  } else if (/失敗|中斷|未接通|未連線|錯誤/.test(text)) {
+    node.dataset.state = 'alert';
+    node.title = text;
+  } else {
+    node.dataset.state = 'busy';
+    node.title = text;
   }
 }
 
