@@ -309,6 +309,28 @@ test('Worker 靜態 HTML 注入明亮主題與固定入口路徑改寫', async (
   const teacherHtml = await teacherRes.text();
   assert.match(teacherHtml, /data-classroom-theme="light"/);
   assert.match(teacherHtml, /<form id="entry">/);
+
+  // 短路徑轉址：/、/s、/t、/h 各自導向對應固定入口，同時保留 /?demo=1 與 /?room=...
+  const rootRedirect = await worker.fetch(new Request('https://classroom.workers.dev/'), env);
+  assert.equal(rootRedirect.status, 302);
+  assert.equal(rootRedirect.headers.get('Location'), '/ntputec');
+
+  const teacherRedirect = await worker.fetch(new Request('https://classroom.workers.dev/t'), env);
+  assert.equal(teacherRedirect.status, 302);
+  assert.equal(teacherRedirect.headers.get('Location'), '/ntputec/teacher');
+
+  const historyRedirect = await worker.fetch(new Request('https://classroom.workers.dev/h'), env);
+  assert.equal(historyRedirect.status, 302);
+  assert.equal(historyRedirect.headers.get('Location'), '/ntputec/teacher/history');
+
+  const studentRedirect = await worker.fetch(new Request('https://classroom.workers.dev/s?theme=light'), env);
+  assert.equal(studentRedirect.status, 302);
+  assert.equal(studentRedirect.headers.get('Location'), '/ntputec?theme=light');
+
+  const demoRes = await worker.fetch(new Request('https://classroom.workers.dev/?demo=1'), env);
+  assert.equal(demoRes.status, 200);
+  const roomRes = await worker.fetch(new Request('https://classroom.workers.dev/?room=testroom12345678'), env);
+  assert.equal(roomRes.status, 200);
 });
 
 test('Worker 透過選用環境變數注入自訂單位抬頭與標誌', async () => {

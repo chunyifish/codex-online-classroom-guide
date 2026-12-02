@@ -1,6 +1,11 @@
 # PROGRESS
 
-## 2026-12-02 上課中浮動狀態提示與跨裝置課堂紀錄頁
+## 2026-12-02 短路徑轉址、上課中浮動狀態提示與跨裝置課堂紀錄頁
+
+- **短路徑轉址與精簡入班連結（方案 3）**（`cloud/src/worker.js`、`cloud/wrangler.jsonc`、`public/app.js`，同步至 `cloud/public/`）：
+  - 新增 `GET/HEAD` 短路徑 302 轉址：`/` 與 `/s` 導向 `/ntputec`、`/t` 導向 `/ntputec/teacher`、`/h` 導向 `/ntputec/teacher/history`（保留 `/?demo=1`、`/?room=...` 與所有舊網址相容）；於 `wrangler.jsonc` 加上 `assets.run_worker_first: ["/"]` 避免靜態資源層攔截根路徑。
+  - 雲端版教師「複製入班連結」改為直接複製根路徑短網址（`https://<domain>/`）。
+  - 補齊轉址測試（11/11 通過），已發布至 Cloudflare 正式站（Version ID `599ad2fa-b1f1-4d32-897f-990a6bebaf37`）並驗證 `/`、`/t`、`/h`、`/s` 均回傳 `302` 與正確 `Location`。
 
 - **上課中狀態提示與頂部列精簡（方案 C）**（`public/index.html`、`public/app.js`、`public/style.css`，同步至 `cloud/public/`）：
   - 上課中將 `#status` 改為頂部列正下方置中的浮動膠囊 Toast，完全不佔據頂部高度或推擠主畫面；一般操作回報（下載錄影、啟閉即時字幕、複製連結等）不攔截後方點擊並於 3.5 秒後自動淡出，警示／錯誤訊息改用淡紅警示樣式停留 8 秒（滑鼠懸停暫停計時）並附「✕」手動關閉鈕；大廳（開課／入班）頁仍維持於表單下方原位顯示。

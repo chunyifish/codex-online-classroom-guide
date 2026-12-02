@@ -85,6 +85,31 @@ export default {
       }
     }
 
+    // 短路徑轉址：保留所有既有 /ntputec/* 與原型連結（/?demo=1、/?room=...），提供更簡短的師生入口。
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      const shortTargets = new Map([
+        ['/t', '/ntputec/teacher'],
+        ['/t/', '/ntputec/teacher'],
+        ['/h', '/ntputec/teacher/history'],
+        ['/h/', '/ntputec/teacher/history'],
+        ['/s', '/ntputec'],
+        ['/s/', '/ntputec'],
+      ]);
+      const targetPath = (url.pathname === '/' && !url.searchParams.has('demo') && !url.searchParams.has('room'))
+        ? '/ntputec'
+        : shortTargets.get(url.pathname);
+      if (targetPath) {
+        const destination = new URL(targetPath + url.search, url.origin);
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: destination.pathname + destination.search,
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+    }
+
     const file = staticFiles.get(normalizedPath);
     if (request.method === 'GET' && file) {
       const [filename, contentType] = file;

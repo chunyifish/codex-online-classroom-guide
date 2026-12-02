@@ -648,7 +648,9 @@ async function enterRoom() {
       fixedTeacher,
       teacherCode: fixedTeacher ? view['fixed-teacher-code'].value : undefined,
     });
-    const url = new URL(fixedEntry ? '/ntputec' : '/', location.href);
+    const cloudRootInvite = fixedEntry && apiPrefix === '/ntputec' &&
+      document.documentElement.hasAttribute('data-cloud-classroom');
+    const url = new URL(cloudRootInvite ? '/' : fixedEntry ? apiPrefix : '/', location.href);
     if (lightPreview) url.searchParams.set('theme', 'light');
     if (!fixedEntry) {
       url.searchParams.set('room', room);
