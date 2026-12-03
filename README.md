@@ -12,6 +12,7 @@
 - 已結束的課堂可從明細移到垃圾桶。教師可還原，或確認永久刪除這堂課的留言、投票、文字雲、分組及附件。
 - 綁定私有 R2 後，全班聊天室可附上圖片或文件。圖片可直接貼到留言框，確認縮圖後再送出。教師可在課中開放學生上傳，課後從該堂課的「附件」頁下載。每則一檔，每檔上限 10 MB，每堂課 200 MB，保存 90 天。[部署方式](docs/Cloudflare雲端部署指南.md#啟用聊天室附件)
 - Cloudflare 版使用支援 MP4 編碼的桌面 Chrome 或 Edge 時，教師按「停止錄影」即可下載 MP4。錄影檔存到教師電腦的下載位置。
+- Cloudflare 版分享有聲 PowerPoint 或影片時，請在桌面瀏覽器的分享視窗選教材來源，並開啟可用的音訊選項。收到教材音軌時會顯示「正在分享畫面與教材音訊」。講者可獨立開關麥克風。若瀏覽器未提供音軌，畫面仍會分享。瀏覽器支援會依來源與環境而異。[Microsoft Edge 視窗音訊說明](https://learn.microsoft.com/en-us/microsoft-edge/web-platform/release-notes/141#windowaudio-option-for-getdisplaymedia)，查閱日期為 2026-12-03。
 
 ## 交給另一台電腦的 Codex
 

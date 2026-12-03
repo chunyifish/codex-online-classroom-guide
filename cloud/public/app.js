@@ -61,7 +61,7 @@ if (lightTheme) {
   view['show-breakout-chat'].setAttribute('aria-label', '小組聊天室');
 }
 const localStream = new MediaStream();
-const devices = { mic: null, camera: null, share: null };
+const devices = { mic: null, camera: null, share: null, shareAudio: null };
 const deviceButtons = {
   mic: [view.mic, view['preview-mic']],
   camera: [view.camera, view['preview-camera']],
@@ -462,9 +462,15 @@ function leave(message = '已離開會議。') {
 
 function stopDevices() {
   deviceGeneration++;
-  for (const key of Object.keys(devices)) {
-    devices[key]?.stop();
-    devices[key] = null;
+  for (const key of ['mic', 'camera', 'share']) stopDevice(key);
+}
+
+function stopDevice(key) {
+  devices[key]?.stop();
+  devices[key] = null;
+  if (key === 'share') {
+    devices.shareAudio?.stop();
+    devices.shareAudio = null;
   }
   updateControls();
 }
@@ -646,7 +652,7 @@ async function receiveEvents(current) {
 async function enterRoom() {
   view.enter.disabled = true;
   try {
-    const { room, token, rtc, mode, id, capacity, classroom: lesson, resume, name } = await post('/enter', {
+    const { room, token, rtc, mode, id, capacity, classroom: lesson, resume, name, shareAudio } = await post('/enter', {
       room: roomFromUrl, name: view.name.value, key: testKey,
       mode: classroomEntry ? 'classroom' : view['room-type'].value,
       title: view['lesson-title'].value,
@@ -666,7 +672,7 @@ async function enterRoom() {
     view.link.hidden = true;
     view['invite-label'].hidden = true;
     const events = new AbortController();
-    const current = { events, token, rtc };
+    const current = { events, token, rtc, shareAudio: shareAudio === true };
     session = current;
     const grouped = mode === 'group';
     view['direct-remote'].hidden = grouped;
@@ -737,10 +743,7 @@ async function enterRoom() {
           current.recording?.stop();
           current.captions?.resetRoom();
           deviceGeneration++;
-          for (const key of ['share', 'mic']) {
-            devices[key]?.stop();
-            devices[key] = null;
-          }
+          for (const key of ['share', 'mic']) stopDevice(key);
         }
         current.mediaEpoch = mediaEpoch;
         view['record-lesson'].hidden = !current.recording || Boolean(group);
@@ -911,6 +914,7 @@ async function syncTracks() {
     return session.group.devices(tracks.audio, tracks.video, Boolean(devices.share), {
       camera: devices.camera,
       share: devices.share,
+      shareAudio: devices.shareAudio,
     });
   }
   if (!connection) return;
@@ -923,35 +927,58 @@ async function toggleDevice(key) {
   const current = session;
   const generation = deviceGeneration;
   if (key === 'share' && !current) return;
+  const captureShareAudio = key === 'share' && Boolean(current?.group && current.shareAudio);
   const buttons = deviceButtons[key];
   for (const button of buttons) button.disabled = true;
   try {
     if (devices[key]) {
-      devices[key].stop();
-      devices[key] = null;
+      stopDevice(key);
     } else {
       if (!navigator.mediaDevices) throw new Error('請使用 localhost 或受信任的 HTTPS 開啟會議。');
       if (key === 'share' && !navigator.mediaDevices.getDisplayMedia) {
         throw new Error('此瀏覽器未提供畫面分享，請改用桌面瀏覽器。');
       }
+      const displayOptions = captureShareAudio
+        ? { video: true, audio: { restrictOwnAudio: true }, windowAudio: 'window', systemAudio: 'include', selfBrowserSurface: 'exclude' }
+        : { video: true };
       const stream = key === 'share'
-        ? await navigator.mediaDevices.getDisplayMedia({ video: true })
+        ? await navigator.mediaDevices.getDisplayMedia(displayOptions)
         : await navigator.mediaDevices.getUserMedia({ audio: key === 'mic', video: key === 'camera' });
-      const [track] = stream.getTracks();
+      const [track] = key === 'mic' ? stream.getAudioTracks() : stream.getVideoTracks();
       if (session !== current || deviceGeneration !== generation) {
-        track.stop();
+        for (const captured of stream.getTracks()) captured.stop();
         return;
       }
+      if (!track) {
+        for (const captured of stream.getTracks()) captured.stop();
+        throw new Error('未取得所選的影音來源。');
+      }
       devices[key] = track;
+      if (captureShareAudio) {
+        const [audio] = stream.getAudioTracks();
+        devices.shareAudio = audio ?? null;
+        if (audio) audio.onended = () => {
+          if (devices.shareAudio !== audio) return;
+          devices.shareAudio = null;
+          syncTracks().then(() => {
+            if (session === current && devices.share === track && !devices.shareAudio) {
+              status('教材音訊已停止，畫面會繼續分享。');
+            }
+          }).catch(report);
+        };
+      }
       track.onended = () => {
         if (devices[key] !== track) return;
-        devices[key] = null;
+        stopDevice(key);
         updateControls();
         syncTracks().catch(report);
       };
     }
     updateControls();
     await syncTracks();
+    if (captureShareAudio && devices.share && session === current && deviceGeneration === generation) {
+      status(devices.shareAudio ? '正在分享畫面與教材音訊。' : '正在分享畫面。瀏覽器未提供教材音訊。');
+    }
     if (!current) status('');
   } catch (error) {
     if (session === current && deviceGeneration === generation) {

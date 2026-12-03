@@ -181,10 +181,13 @@ export class ClassroomHub {
       const mids = [pub.audioMid, pub.videoMid].filter(Boolean);
       this.rt.closeRealtimeTracks(this.env, pub.sessionId, mids, true).catch(() => {});
     }
-    if (sharePub?.sessionId) {
-      const mids = [sharePub.shareMid].filter(Boolean);
-      this.rt.closeRealtimeTracks(this.env, sharePub.sessionId, mids, true).catch(() => {});
-    }
+    this.closeSharePublication(sharePub);
+  }
+
+  closeSharePublication(publication) {
+    if (!publication?.sessionId) return;
+    const mids = [publication.shareMid, publication.audioMid].filter(Boolean);
+    this.rt.closeRealtimeTracks(this.env, publication.sessionId, mids, true).catch(() => {});
   }
 
   remove(member) {
@@ -1177,29 +1180,34 @@ export class ClassroomHub {
         return jsonResponse(400, { error: '無效的共享畫面發布請求。' });
       }
       const shareMid = typeof data.mid === 'string' && data.mid ? data.mid : '0';
+      const audioMid = data.audioMid;
+      if (audioMid !== undefined && (typeof audioMid !== 'string' || !audioMid || audioMid === shareMid)) {
+        return jsonResponse(400, { error: '無效的教材音訊軌道。' });
+      }
       const shareTrack = `${id}-share`;
+      const audioTrack = audioMid ? `${id}-share-audio` : null;
+      let publication;
       try {
-        const oldShare = member.sfuSharePublish;
         const sessionId = await this.rt.createRealtimeSession(this.env);
-        const result = await this.rt.publishRealtimeTracks(this.env, sessionId, data.offer, [
-          { location: 'local', mid: shareMid, trackName: shareTrack },
-        ]);
+        publication = { sessionId, shareTrack, shareMid, audioTrack, audioMid };
+        const tracks = [{ location: 'local', mid: shareMid, trackName: shareTrack }];
+        if (audioTrack) tracks.push({ location: 'local', mid: audioMid, trackName: audioTrack });
+        const result = await this.rt.publishRealtimeTracks(this.env, sessionId, data.offer, tracks);
         const trackErr = (result.tracks ?? []).find(t => t.errorCode);
         if (trackErr) {
           throw new Error(`Cloudflare Realtime share publish error: ${trackErr.errorCode} ${trackErr.errorDescription ?? ''}`);
         }
         if (!current()) {
-          this.rt.closeRealtimeTracks(this.env, sessionId, [shareMid], true).catch(() => {});
+          this.closeSharePublication(publication);
           return jsonResponse(409, { error: '參與者已離開房間。' });
         }
-        if (oldShare?.sessionId && oldShare.sessionId !== sessionId) {
-          this.rt.closeRealtimeTracks(this.env, oldShare.sessionId, [oldShare.shareMid], true).catch(() => {});
-        }
-        member.sfuSharePublish = { sessionId, shareTrack, shareMid };
+        this.closeSharePublication(member.sfuSharePublish);
+        member.sfuSharePublish = publication;
         member.sfuShareVersion = (member.sfuShareVersion ?? 0) + 1;
         this.publishRoster(room);
         return jsonResponse(200, { answer: result.sessionDescription, sessionId });
       } catch (error) {
+        this.closeSharePublication(publication);
         console.error('publish-share failed:', error?.message ?? error);
         return jsonResponse(502, { error: '暫時無法發送共享畫面至雲端影音伺服器。' });
       }
@@ -1207,9 +1215,7 @@ export class ClassroomHub {
     if (path === '/media' && data.kind === 'unpublish-share') {
       const oldShare = member.sfuSharePublish;
       member.sfuSharePublish = null;
-      if (oldShare?.sessionId) {
-        this.rt.closeRealtimeTracks(this.env, oldShare.sessionId, [oldShare.shareMid], true).catch(() => {});
-      }
+      this.closeSharePublication(oldShare);
       this.publishRoster(room);
       return jsonResponse(200, { ok: true });
     }
@@ -1244,9 +1250,9 @@ export class ClassroomHub {
       try {
         const pub = target.sfuSharePublish;
         const sessionId = await this.rt.createRealtimeSession(this.env);
-        const result = await this.rt.subscribeRealtimeTracks(this.env, sessionId, [
-          { location: 'remote', sessionId: pub.sessionId, trackName: pub.shareTrack },
-        ]);
+        const tracks = [{ location: 'remote', sessionId: pub.sessionId, trackName: pub.shareTrack }];
+        if (pub.audioTrack) tracks.push({ location: 'remote', sessionId: pub.sessionId, trackName: pub.audioTrack });
+        const result = await this.rt.subscribeRealtimeTracks(this.env, sessionId, tracks);
         const trackErr = (result.tracks ?? []).find(t => t.errorCode);
         if (trackErr) {
           throw new Error(`Cloudflare Realtime share subscribe error: ${trackErr.errorCode} ${trackErr.errorDescription ?? ''}`);
@@ -1520,6 +1526,7 @@ export class ClassroomHub {
       const rtc = await this.rt.generateIceServers(this.env);
       return jsonResponse(200, {
         room: room.id, token, id, mode: room.mode, capacity, rtc, resume,
+        shareAudio: room.mode === 'group',
         name: member.name,
         classroom: room.lesson ? {
           ...this.classroomSnapshot(member),

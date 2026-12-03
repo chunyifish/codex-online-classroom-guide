@@ -66,6 +66,10 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
   const peers = new Set();
   const receiveGrid = view['group-videos'];
   const receiveAudio = view['group-audio'];
+  const sharedAudio = document.createElement('audio');
+  sharedAudio.id = 'share-audio';
+  sharedAudio.autoplay = true;
+  receiveAudio.after(sharedAudio);
   const lessonTiles = new Map();
   let remoteShareTile = null;
   let receivedShare = null;
@@ -263,7 +267,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     if (!closed) await pc.setRemoteDescription(result.answer);
   }
 
-  async function publishShareTrack(shareTrack) {
+  async function publishShareTracks(shareTrack, audioTrack) {
     if (closed) return;
     if (!shareTrack) {
       if (shareUpstream) {
@@ -273,10 +277,11 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
       }
       return;
     }
-    if (shareUpstream?.track === shareTrack) return;
+    if (shareUpstream?.track === shareTrack && shareUpstream.audio === audioTrack) return;
     const oldShare = shareUpstream;
     const pc = createPeer();
     const shareTransceiver = pc.addTransceiver(shareTrack, { direction: 'sendonly' });
+    const audioTransceiver = audioTrack ? pc.addTransceiver(audioTrack, { direction: 'sendonly' }) : null;
     try {
       const offer = await localOffer(pc);
       if (closed) {
@@ -287,13 +292,14 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
         kind: 'publish-share',
         offer,
         mid: shareTransceiver.mid ?? '0',
+        audioMid: audioTransceiver?.mid ?? undefined,
       });
       if (closed) {
         closePeer(pc);
         return;
       }
       await pc.setRemoteDescription(result.answer);
-      shareUpstream = { pc, sender: shareTransceiver.sender, track: shareTrack };
+      shareUpstream = { pc, track: shareTrack, audio: audioTrack };
       if (oldShare?.pc && oldShare.pc !== pc) closePeer(oldShare.pc);
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'failed' && shareUpstream?.pc === pc) {
@@ -314,6 +320,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     if (closed) return;
     const cameraTrack = splitTracks ? (splitTracks.camera ?? null) : (sharing ? null : video);
     const shareTrack = splitTracks ? (splitTracks.share ?? null) : (sharing ? video : null);
+    const shareAudio = shareTrack ? (splitTracks?.shareAudio ?? null) : null;
     const hasMic = Boolean(mic);
     const hasCamera = Boolean(cameraTrack);
     const hasShare = Boolean(shareTrack);
@@ -350,7 +357,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
         upstream.videoSender.replaceTrack(cameraTrack),
       ]);
     }
-    await publishShareTrack(shareTrack);
+    await publishShareTracks(shareTrack, shareAudio);
     if (closed) return;
     const next = String(hasMic) + String(hasCamera) + String(hasShare);
     if (next !== mediaState) {
@@ -578,6 +585,17 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     }
   }
 
+  function playSharedAudio(track) {
+    if ((sharedAudio.srcObject?.getAudioTracks()[0] ?? null) === track) return;
+    const stream = track ? new MediaStream([track]) : null;
+    sharedAudio.srcObject = stream;
+    if (stream) {
+      sharedAudio.play().catch(() => {
+        if (!closed && sharedAudio.srcObject === stream) view['play-audio'].hidden = false;
+      });
+    }
+  }
+
   async function refreshShareSubscription() {
     if (closed || sharePending || wantedShare === subscribedShare) return;
     sharePending = true;
@@ -590,21 +608,24 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
         if (closed) return;
         if (!sub.empty && sub.offer) {
           pc = createPeer();
-          let incomingTrack = null;
+          const incoming = { video: null, audio: null };
+          function showIncomingShare() {
+            if (closed || shareDownstream !== pc || wantedShare !== target) return;
+            receivedShare = incoming.video ? { peer: parsed.peer, track: incoming.video } : null;
+            playSharedAudio(incoming.audio);
+            if (lesson) renderLessonTiles();
+          }
           pc.ontrack = ({ track }) => {
-            if (closed || track.kind !== 'video') return;
-            incomingTrack = track;
-            if (shareDownstream === pc) {
-              receivedShare = { peer: parsed.peer, track };
-              if (lesson) renderLessonTiles();
-            }
+            if (closed) return;
+            incoming[track.kind] = track;
+            showIncomingShare();
           };
           pc.onconnectionstatechange = () => {
             if (closed || shareDownstream !== pc) return;
-            if (pc.connectionState === 'connected' && incomingTrack) {
-              receivedShare = { peer: parsed.peer, track: incomingTrack };
-              if (lesson) renderLessonTiles();
+            if (pc.connectionState === 'connected') {
+              showIncomingShare();
             } else if (pc.connectionState === 'failed') {
+              playSharedAudio(null);
               subscribedShare = '';
               detail('接收共享畫面失敗。請按「重試影音」。');
               view['retry-media'].hidden = false;
@@ -614,14 +635,14 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
           const answer = await localAnswer(pc);
           if (closed) return;
           await request('/media', { kind: 'subscribe-share-answer', sessionId: sub.sessionId, answer });
-          if (closed) return;
+          if (closed || wantedShare !== target) {
+            closePeer(pc);
+            return;
+          }
           closePeer(shareDownstream);
           shareDownstream = pc;
           subscribedShare = target;
-          if (incomingTrack) {
-            receivedShare = { peer: parsed.peer, track: incomingTrack };
-            if (lesson) renderLessonTiles();
-          }
+          showIncomingShare();
           return;
         }
       } else if (shareDownstream) {
@@ -631,6 +652,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
       closePeer(shareDownstream);
       shareDownstream = undefined;
       receivedShare = null;
+      playSharedAudio(null);
       subscribedShare = target;
       if (lesson) renderLessonTiles();
     } catch {
@@ -647,7 +669,12 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
 
   function scheduleShare() {
     const shareTarget = selectShareTarget();
-    wantedShare = shareTarget ? JSON.stringify(shareTarget) : '';
+    const next = shareTarget ? JSON.stringify(shareTarget) : '';
+    if (wantedShare !== next && sharedAudio.srcObject) {
+      playSharedAudio(null);
+      if (next === subscribedShare) subscribedShare = '';
+    }
+    wantedShare = next;
     clearTimeout(shareTimer);
     shareTimer = setTimeout(() => void refreshShareSubscription(), 50);
   }
@@ -718,7 +745,9 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     if (publishFailed && desiredDevices) devices(...desiredDevices).catch(error => detail(error.message));
   };
   view['play-audio'].onclick = async () => {
-    const result = await Promise.allSettled([...receiveAudio.children].map(audio => audio.play()));
+    const audio = [...receiveAudio.children];
+    if (sharedAudio.srcObject) audio.push(sharedAudio);
+    const result = await Promise.allSettled(audio.map(element => element.play()));
     if (result.every(item => item.status === 'fulfilled')) view['play-audio'].hidden = true;
   };
 
@@ -780,6 +809,8 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
         }
       } else receiveGrid.replaceChildren();
       receiveAudio.replaceChildren();
+      playSharedAudio(null);
+      sharedAudio.remove();
       view['retry-media'].hidden = true;
       view['play-audio'].hidden = true;
     },
