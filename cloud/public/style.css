@@ -1596,7 +1596,13 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
   font-weight: 700;
   letter-spacing: .01em;
   white-space: nowrap;
+  user-select: none;
+  transition: background-color 140ms ease, color 140ms ease;
 }
+.caption-live-badge[role="button"] { cursor: pointer; }
+.caption-live-badge[role="button"]:hover { background: rgba(255, 255, 255, 0.2); }
+.caption-live-badge[data-state="restarting"] { color: #fca5a5; }
+.caption-live-badge[data-state="standby"] { color: #cbd5e1; }
 .caption-bar-language {
   min-height: 26px !important;
   padding: .14rem .48rem !important;

@@ -818,7 +818,7 @@ view.entry.addEventListener('submit', event => {
 function updateControls() {
   const video = devices.share || devices.camera;
   session?.recording?.updateInputs(video, devices.mic);
-  session?.captions?.setMicActive(Boolean(devices.mic));
+  session?.captions?.setMicActive(Boolean(devices.mic), devices.mic);
   for (const track of localStream.getTracks()) {
     if (track !== video) localStream.removeTrack(track);
   }
