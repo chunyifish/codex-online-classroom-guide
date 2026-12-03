@@ -1,11 +1,10 @@
-import { readActivityDraft } from './teacher-tools.js';
+import { listDrafts, markDraftUsed, openDraftLibrary, openPollEditor, saveDraft } from './teacher-tools.js';
 import { announcementAttachment, attachmentCard, fileSize } from './attachments.js';
 
-const draftKey = 'classroom-poll-draft';
+const percentage = new Intl.NumberFormat('zh-TW', { style: 'percent', maximumFractionDigits: 1 });
 const pastedImageExtensions = new Map([
   ['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/webp', 'webp'],
 ]);
-let temporaryDraft;
 
 const chatTimeFormat = new Intl.DateTimeFormat('zh-TW', {
   hour: '2-digit',
@@ -54,82 +53,6 @@ function appendLinkedText(container, text) {
   if (lastIndex < text.length) container.append(document.createTextNode(text.slice(lastIndex)));
 }
 
-function readDraft() {
-  if (temporaryDraft !== undefined) return temporaryDraft;
-  try {
-    return JSON.parse(localStorage.getItem(draftKey));
-  } catch {
-    return null;
-  }
-}
-
-export function openDraftEditor(view, onSave) {
-  const draft = readDraft();
-  view['draft-question'].value = draft?.question ?? '';
-  const optionFields = view['draft-options'];
-  optionFields.replaceChildren();
-  function updateOptionButtons() {
-    view['add-draft-option'].disabled = optionFields.children.length >= 6;
-    view['remove-draft-option'].hidden = optionFields.children.length <= 2;
-  }
-  function addOption(value = '') {
-    const label = document.createElement('label');
-    const input = document.createElement('input');
-    const number = optionFields.children.length + 1;
-    label.append('選項 ' + number, input);
-    input.type = 'text';
-    input.maxLength = 80;
-    input.required = true;
-    input.value = value;
-    optionFields.append(label);
-    updateOptionButtons();
-    return input;
-  }
-  for (const option of draft?.options ?? ['', '']) addOption(option);
-  view['add-draft-option'].onclick = () => addOption().focus();
-  view['remove-draft-option'].onclick = () => {
-    optionFields.lastElementChild.remove();
-    updateOptionButtons();
-    optionFields.lastElementChild.querySelector('input').focus();
-  };
-  view['draft-state'].textContent = '';
-  const dialog = view['poll-draft'];
-  view['cancel-draft'].onclick = () => dialog.close();
-  view['clear-draft'].hidden = !draft;
-  view['clear-draft'].onclick = () => {
-    try {
-      localStorage.removeItem(draftKey);
-      temporaryDraft = undefined;
-    } catch {
-      temporaryDraft = null;
-    }
-    dialog.close();
-    onSave('已清除投票草稿。');
-  };
-  view['poll-draft-form'].onsubmit = event => {
-    event.preventDefault();
-    const question = view['draft-question'].value.trim();
-    const options = [...optionFields.querySelectorAll('input')].map(input => input.value.trim());
-    if (!question || question.length > 240 || options.length < 2 || options.length > 6 ||
-        options.some(text => !text || text.length > 80) || new Set(options).size !== options.length) {
-      view['draft-state'].textContent = '請輸入題目與 2 到 6 個不同的選項，每個選項最多 80 字。';
-      return;
-    }
-    const next = { question, options };
-    let saved = true;
-    try {
-      localStorage.setItem(draftKey, JSON.stringify(next));
-      temporaryDraft = undefined;
-    } catch {
-      temporaryDraft = next;
-      saved = false;
-    }
-    dialog.close();
-    onSave(saved ? '已儲存投票草稿。' : '草稿已暫存在此頁，請在關閉前開始調查。');
-  };
-  dialog.showModal();
-}
-
 export function classroom({ view, initial, post, readFile, uploadFile, onEnd, report, status }) {
   let current = initial;
   let closed = false;
@@ -145,9 +68,20 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
   let selectedUrl;
   let displayedPoll;
   let displayedCloud;
+  let highlightedWord;
+  let dialogPanel;
+  let dialogMode;
+  let presentedResult;
   const seen = new Set();
   const teacher = initial.teacher;
+  const pollDrafts = teacher ? listDrafts('poll') : [];
+  const cloudDrafts = teacher ? listDrafts('word-cloud') : [];
+  let pollDraft = pollDrafts.length === 1 ? pollDrafts[0] : null;
+  let cloudDraft = cloudDrafts.length === 1 ? cloudDrafts[0] : null;
   const supported = Object.hasOwn(initial, 'survey');
+  const requiredActivities = Object.hasOwn(initial, 'activityResult');
+  const activityDialog = view['activity-dialog'];
+  const answerKey = 'classroom-activity-answer';
   const main = view.meeting.closest('main');
   const brandHeader = main.querySelector(':scope > header');
   const roomHeading = view.meeting.querySelector('.room-heading');
@@ -266,10 +200,11 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
       if (pollAvailable) view['light-tools'].setAttribute('aria-label', '課堂工具，有投票進行中');
       else view['light-tools'].removeAttribute('aria-label');
     }
-    view['show-poll'].hidden = inBreakout || !supported || (!teacher && !running && panel !== 'poll');
+    const pollResult = requiredActivities && !running && Boolean(current.survey?.counts);
+    view['show-poll'].hidden = inBreakout || !supported || (!teacher && !running && !pollResult && panel !== 'poll');
     view['show-poll'].textContent = teacher
       ? (running ? '單題投票（進行中）' : '單題投票')
-      : (running ? '填寫調查' : '查看投票狀態');
+      : (running ? '填寫調查' : pollResult ? '查看投票結果' : '查看投票狀態');
     view['show-cloud'].hidden = inBreakout || !Object.hasOwn(current, 'wordCloud') || (!teacher && !current.wordCloud);
     view['show-cloud'].textContent = current.wordCloud?.open && !teacher && !current.wordCloud.submitted
       ? '參與文字雲' : '文字雲';
@@ -280,8 +215,8 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     view['lesson-activity'].hidden = !panel;
     view.meeting.classList.toggle('discussion-visible', Boolean(panel));
     view['chat-panel'].hidden = panel !== 'chat';
-    view['poll-panel'].hidden = panel !== 'poll';
-    view['cloud-panel'].hidden = panel !== 'cloud';
+    view['poll-panel'].hidden = dialogPanel !== 'poll' && panel !== 'poll';
+    view['cloud-panel'].hidden = dialogPanel !== 'cloud' && panel !== 'cloud';
     view['show-chat'].setAttribute('aria-pressed', String(panel === 'chat'));
     view['show-poll'].setAttribute('aria-pressed', String(panel === 'poll'));
     view['show-cloud'].setAttribute('aria-pressed', String(panel === 'cloud'));
@@ -290,6 +225,71 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
       view['chat-messages'].scrollTop = view['chat-messages'].scrollHeight;
     }
     panelLabels();
+  }
+
+  function storedAnswer() {
+    try { return JSON.parse(sessionStorage.getItem(answerKey)); } catch { return null; }
+  }
+
+  function persistAnswer(id, value) {
+    try {
+      if (value !== undefined) sessionStorage.setItem(answerKey, JSON.stringify({ id, value }));
+      else if (storedAnswer()?.id === id) sessionStorage.removeItem(answerKey);
+    } catch { /* The current form still holds the answer. */ }
+  }
+
+  function returnActivityPanel() {
+    if (!dialogPanel) return;
+    const section = view[dialogPanel + '-panel'];
+    section.hidden = panel !== dialogPanel;
+    view['lesson-activity'].append(section);
+  }
+
+  function closeActivityDialog() {
+    if (!dialogPanel) return;
+    activityDialog.close();
+    returnActivityPanel();
+    dialogPanel = dialogMode = undefined;
+  }
+
+  function showActivityDialog(kind, mode) {
+    if (dialogPanel === kind && dialogMode === mode && activityDialog.open) return;
+    const sharedVideo = stage.querySelector('video');
+    if (sharedVideo?.webkitDisplayingFullscreen) sharedVideo.webkitExitFullscreen?.();
+    if (dialogPanel !== kind) returnActivityPanel();
+    dialogPanel = kind;
+    dialogMode = mode;
+    const required = mode === 'required';
+    const section = view[kind + '-panel'];
+    section.hidden = false;
+    view['activity-dialog-content'].append(section);
+    activityDialog.dataset.mode = mode;
+    activityDialog.setAttribute('closedby', required ? 'none' : 'closerequest');
+    view['activity-dialog-title'].textContent = (kind === 'poll' ? '單題投票' : '文字雲') + (required ? '（必填）' : '結果');
+    view['close-activity-result'].hidden = required;
+    view['activity-required-note'].hidden = !required;
+    if (required) activityDialog.setAttribute('aria-describedby', 'activity-required-note');
+    else activityDialog.removeAttribute('aria-describedby');
+    view['activity-dialog-error'].hidden = true;
+    if (!activityDialog.open) activityDialog.showModal();
+    view['activity-dialog-title'].focus({ preventScroll: true });
+  }
+
+  function syncActivityDialog() {
+    if (!requiredActivities) return;
+    if (inBreakout) return closeActivityDialog();
+    const { survey, wordCloud, activityResult } = current;
+    const active = survey?.open ? 'poll' : wordCloud?.open ? 'cloud' : null;
+    const needsAnswer = !teacher && (active === 'poll' ? survey.choice === null : active === 'cloud' && !wordCloud.submitted);
+    if (active) {
+      if (needsAnswer) showActivityDialog(active, 'required');
+      else closeActivityDialog();
+    } else if (activityResult && activityResult.sequence !== presentedResult) {
+      presentedResult = activityResult.sequence;
+      showActivityDialog(activityResult.kind, 'result');
+    } else if (dialogMode === 'required') {
+      closeActivityDialog();
+    }
   }
 
   function fitShare() {
@@ -403,14 +403,27 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
   }
 
   function refreshDraft() {
-    const draft = readDraft();
-    view['saved-poll'].textContent = draft ? '已儲存：' + draft.question : '先編輯並儲存一題投票。';
-    view['draft-option-preview'].replaceChildren(...(draft?.options ?? []).map(option => {
+    if (!teacher) return;
+    view['saved-poll'].textContent = pollDraft?.question ?? '請選擇草稿或編輯本次投票。';
+    view['draft-option-preview'].replaceChildren(...(pollDraft?.options ?? []).map(option => {
       const item = document.createElement('li');
       item.textContent = option;
       return item;
     }));
-    view['launch-poll'].disabled = !draft || Boolean(current.survey?.open);
+    view['launch-poll'].disabled = !pollDraft || Boolean(current.survey?.open);
+  }
+
+  function setCloudDraft(draft) {
+    cloudDraft = draft;
+    view['cloud-topic'].value = draft?.question ?? '';
+  }
+
+  function checkSelectedDrafts() {
+    if (pollDraft?.id && !listDrafts('poll').some(draft => draft.id === pollDraft.id)) {
+      pollDraft = null;
+      refreshDraft();
+    }
+    if (cloudDraft?.id && !listDrafts('word-cloud').some(draft => draft.id === cloudDraft.id)) setCloudDraft(null);
   }
 
   function render(snapshot) {
@@ -432,14 +445,15 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     view['vote-form'].hidden = teacher || !running || survey.choice !== null;
     view['close-poll'].hidden = !teacher || !running;
     view['poll-tools'].hidden = !teacher || running;
-    const counts = teacher ? survey?.counts : undefined;
+    const counts = survey?.counts;
     view['poll-results'].hidden = !counts;
     const total = counts?.reduce((sum, count) => sum + count, 0) ?? 0;
     view['poll-state'].dataset.state = !running ? 'idle' : !teacher && survey.choice !== null ? 'voted' : 'open';
     if (!survey) {
       view['poll-state'].textContent = '';
     } else if (counts) {
-      view['poll-state'].textContent = (running ? '調查進行中' : '調查已結束') + ' · ' + total + ' 票';
+      const progress = survey.participants === undefined ? total + ' 票' : '已作答 ' + total + '／' + survey.participants + ' 人';
+      view['poll-state'].textContent = (running ? '調查進行中' : '調查已結束') + ' · ' + progress;
     } else if (!running) {
       view['poll-state'].textContent = '教師已結束調查。';
     } else {
@@ -449,6 +463,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     const newPoll = survey?.id !== displayedPoll;
     if (newPoll) {
       displayedPoll = survey?.id;
+      const saved = requiredActivities ? storedAnswer() : null;
       view['poll-options'].replaceChildren(...(survey?.options ?? []).map((option, index) => {
         const label = document.createElement('label');
         const radio = document.createElement('input');
@@ -456,6 +471,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
         radio.name = 'poll-choice';
         radio.value = String(index);
         radio.required = true;
+        radio.checked = saved?.id === survey?.id && saved.value === radio.value;
         label.append(radio, option);
         return label;
       }));
@@ -465,22 +481,32 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
       const label = document.createElement('span');
       label.textContent = survey.options[index];
       const tally = document.createElement('strong');
-      tally.textContent = count + ' 票';
-      if (light) row.append(label, tally);
+      const share = total ? count / total : 0;
+      tally.textContent = count + ' 票' + (requiredActivities ? '（' + percentage.format(share) + '）' : '');
+      if (light || requiredActivities) row.append(label, tally);
       else row.textContent = label.textContent + '　' + tally.textContent;
-      row.style.setProperty('--poll-share', (total ? count / total * 100 : 0) + '%');
+      row.style.setProperty('--poll-share', share * 100 + '%');
       return row;
     }));
     refreshDraft();
-    if (newPoll && running && !teacher && panel && !view['chat-text'].value.trim()) showPanel('poll');
-    else panelLabels();
+    if (requiredActivities) {
+      if (survey && (!running || survey.choice !== null)) persistAnswer(survey.id);
+      const canPublishResult = teacher && !running && !snapshot.wordCloud?.open;
+      view['show-poll-result'].hidden = !canPublishResult || !survey;
+      view['show-cloud-result'].hidden = !canPublishResult || !snapshot.wordCloud;
+      syncActivityDialog();
+    } else if (newPoll && running && !teacher && panel && !view['chat-text'].value.trim()) showPanel('poll');
+    panelLabels();
   }
 
   function renderCloud(cloud) {
     if (cloud?.id !== displayedCloud) {
       displayedCloud = cloud?.id;
-      view['cloud-word'].value = '';
+      highlightedWord = undefined;
+      const saved = requiredActivities ? storedAnswer() : null;
+      view['cloud-word'].value = saved && saved.id === cloud?.id ? saved.value : '';
     }
+    if (requiredActivities && cloud && (!cloud.open || cloud.submitted)) persistAnswer(cloud.id);
     view['cloud-publish'].hidden = !teacher || Boolean(cloud?.open);
     view['cloud-question'].hidden = !cloud;
     view['cloud-question'].textContent = cloud?.question ?? '';
@@ -490,7 +516,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     const total = words.reduce((sum, word) => sum + word.count, 0);
     view['cloud-status'].textContent = !cloud ? '' : [
       cloud.open ? '收集中' : '收集已結束',
-      total + ' 則回覆',
+      cloud.participants === undefined ? (cloud.words ? total + ' 則回覆' : '') : '已作答 ' + total + '／' + cloud.participants + ' 人',
       !teacher && cloud.submitted ? '已送出' : '',
     ].filter(Boolean).join(' · ');
     const largest = words[0]?.count ?? 1;
@@ -498,18 +524,38 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     view['cloud-words'].replaceChildren(...words.map(({ text, count }) => {
       const item = document.createElement('li');
       item.style.setProperty('--word-size', (largest === 1 ? 1.2 : 1 + 1.2 * Math.log(count) / Math.log(largest)) + 'rem');
-      item.append(text);
       const frequency = document.createElement('small');
       frequency.textContent = count + ' 次';
-      item.append(frequency);
+      if (requiredActivities && teacher && !cloud.open) {
+        const word = document.createElement('button');
+        word.type = 'button';
+        word.append(text, frequency);
+        word.setAttribute('aria-pressed', String(highlightedWord === text));
+        word.onclick = () => {
+          highlightedWord = highlightedWord === text ? undefined : text;
+          view['cloud-words'].querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+          word.setAttribute('aria-pressed', String(highlightedWord === text));
+        };
+        item.append(word);
+      } else item.append(text, frequency);
       return item;
     }));
   }
 
   function run(button, action) {
+    if (button.disabled) return;
+    const mode = dialogMode;
+    const activity = dialogPanel;
+    const inDialog = activityDialog.contains(button);
+    if (inDialog) view['activity-dialog-error'].hidden = true;
     button.disabled = true;
     Promise.resolve().then(action).catch(error => {
-      if (!closed) report(error);
+      if (closed) return;
+      if (inDialog && dialogMode === mode && dialogPanel === activity) {
+        const message = view['activity-dialog-error'];
+        message.textContent = error instanceof TypeError ? '目前無法連線，已保留你的答案。請重新送出。' : error.message;
+        message.hidden = false;
+      } else if (!inDialog) report(error);
     }).finally(() => {
       button.disabled = false;
       if (button === view['launch-poll']) refreshDraft();
@@ -539,14 +585,35 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     }
   };
 
-  view['edit-poll'].onclick = () => openDraftEditor(view, message => {
-    refreshDraft();
-    status(message);
-  });
+  if (teacher) {
+    const choosePoll = draft => { pollDraft = draft; refreshDraft(); };
+    view['choose-poll-draft'].onclick = () => openDraftLibrary(view, 'poll', { choose: choosePoll, onDelete: checkSelectedDrafts });
+    view['edit-poll'].onclick = () => openPollEditor(view, pollDraft, {
+      apply: draft => choosePoll({ ...draft, id: pollDraft?.id }),
+      save: draft => {
+        choosePoll(saveDraft('poll', draft));
+        status('已另存投票草稿。');
+      },
+    });
+    setCloudDraft(cloudDraft);
+    view['choose-cloud-draft'].onclick = () => openDraftLibrary(view, 'word-cloud', { choose: setCloudDraft, onDelete: checkSelectedDrafts });
+    view['save-cloud-draft'].onclick = () => {
+      const input = view['cloud-topic'];
+      if (!input.reportValidity()) return;
+      const question = input.value.trim();
+      if (!question || question.length > 240) { status('請確認題目內容。'); return; }
+      try {
+        setCloudDraft(saveDraft('word-cloud', { question }));
+        status('已另存文字雲草稿。');
+      } catch { status('無法儲存草稿，請檢查瀏覽器儲存設定。'); }
+    };
+    window.addEventListener('storage', checkSelectedDrafts);
+  }
   view['launch-poll'].onclick = () => run(view['launch-poll'], async () => {
-    const draft = readDraft();
-    if (!draft) return;
-    render(await post('/class-poll', { ...draft, action: 'publish' }));
+    if (!pollDraft) return;
+    const { id, question, options } = pollDraft;
+    render(await post('/class-poll', { question, options, action: 'publish' }));
+    markDraftUsed('poll', id);
   });
   view['close-poll'].onclick = () => run(view['close-poll'], async () =>
     render(await post('/class-poll', { action: 'close', poll: current.survey.id })),
@@ -555,30 +622,50 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     event.preventDefault();
     const selected = new FormData(event.currentTarget).get('poll-choice');
     if (selected === null) return;
-    run(view['send-vote'], async () => render(await post('/class-vote', { poll: current.survey.id, choice: Number(selected) })));
+    const poll = current.survey.id;
+    run(view['send-vote'], async () => render(await post('/class-vote', { poll, choice: Number(selected) })));
   };
   function wordCloudAction(data) {
     return post('/class-poll', { ...data, activity: 'word-cloud' });
   }
-  if (teacher) view['cloud-topic'].value = readActivityDraft('word-cloud')?.topic ?? '';
   view['cloud-publish'].onsubmit = event => {
     event.preventDefault();
     const question = view['cloud-topic'].value.trim();
+    const id = cloudDraft?.id;
     run(view['launch-cloud'], async () => {
       render(await wordCloudAction({ action: 'publish', question }));
-      if (view['cloud-topic'].value.trim() === question) view['cloud-topic'].value = '';
+      markDraftUsed('word-cloud', id);
+      if (view['cloud-topic'].value.trim() === question) setCloudDraft(null);
     });
   };
   view['cloud-response'].onsubmit = event => {
     event.preventDefault();
     const word = view['cloud-word'].value.trim();
+    const cloud = current.wordCloud.id;
     run(view['send-cloud'], async () => render(await wordCloudAction({
-      action: 'submit', cloud: current.wordCloud.id, word,
+      action: 'submit', cloud, word,
     })));
   };
   view['close-cloud'].onclick = () => run(view['close-cloud'], async () => render(await wordCloudAction({
     action: 'close', cloud: current.wordCloud.id,
   })));
+  if (requiredActivities) {
+    view['close-poll'].textContent = '結束並公布結果';
+    view['close-cloud'].textContent = '結束並公布結果';
+    view['vote-form'].oninput = event => persistAnswer(current.survey.id, event.target.value);
+    view['cloud-word'].oninput = event => persistAnswer(current.wordCloud.id, event.target.value);
+    view['show-poll-result'].onclick = () => run(view['show-poll-result'], async () => render(await post('/class-poll', {
+      action: 'show-result', id: current.survey.id,
+    })));
+    view['show-cloud-result'].onclick = () => run(view['show-cloud-result'], async () => render(await wordCloudAction({
+      action: 'show-result', id: current.wordCloud.id,
+    })));
+    view['close-activity-result'].onclick = closeActivityDialog;
+    activityDialog.oncancel = event => {
+      event.preventDefault();
+      if (dialogMode === 'result') closeActivityDialog();
+    };
+  }
   for (const closeId of ['close-chat', 'close-poll-panel', 'close-cloud-panel']) {
     if (view[closeId]) view[closeId].onclick = () => showPanel(null);
   }
@@ -691,6 +778,7 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
         view['live-chat-export'].hidden = exportWasHidden;
       }
       showPanel(null);
+      syncActivityDialog();
     },
     material(active) {
       if (active === material) {
@@ -713,6 +801,20 @@ export function classroom({ view, initial, post, readFile, uploadFile, onEnd, re
     },
     close() {
       closed = true;
+      closeActivityDialog();
+      if (teacher) {
+        window.removeEventListener('storage', checkSelectedDrafts);
+        for (const id of ['poll-draft', 'activity-draft', 'draft-library']) {
+          if (view[id].open) view[id].close();
+        }
+      }
+      activityDialog.oncancel = null;
+      for (const id of ['close-activity-result', 'show-poll-result', 'show-cloud-result']) view[id].onclick = null;
+      for (const id of ['vote-form', 'cloud-word']) view[id].oninput = null;
+      view['close-poll'].textContent = '結束調查';
+      view['close-cloud'].textContent = '結束文字雲';
+      view['show-poll-result'].hidden = true;
+      view['show-cloud-result'].hidden = true;
       renderedPinnedKey = null;
       chooseFile();
       view['allow-student-attachments'].hidden = true;

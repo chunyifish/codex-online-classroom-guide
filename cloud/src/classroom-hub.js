@@ -196,7 +196,10 @@ export class ClassroomHub {
     if (room.mode === 'group') {
       if (room.lesson) {
         this.detachClassroomMedia(member);
-        if (!room.lesson.closing) this.publishBreakouts(room);
+        if (!room.lesson.closing) {
+          this.publishBreakouts(room);
+          if (!member.identity.teacher) this.updateActivityAttendance(room);
+        }
       } else {
         this.closeMemberMedia(member);
         if (room.host === member.id) room.host = room.members.values().next().value?.id;
@@ -212,7 +215,7 @@ export class ClassroomHub {
 
   classroomSnapshot(member) {
     const { room, identity } = member;
-    const { title, poll, wordCloud, pinnedAnnouncement, version } = room.lesson;
+    const { title, poll, wordCloud, pinnedAnnouncement, version, activityResult } = room.lesson;
     const snapshot = {
       type: 'classroom',
       title,
@@ -220,6 +223,7 @@ export class ClassroomHub {
       version,
       survey: null,
       wordCloud: null,
+      activityResult: activityResult ?? null,
       pinnedAnnouncement: pinnedAnnouncement ?? null,
       attachmentsEnabled: Boolean(this.env.CHAT_ATTACHMENTS),
       studentAttachments: Boolean(room.lesson.studentAttachments),
@@ -227,12 +231,19 @@ export class ClassroomHub {
     };
     if (wordCloud) {
       const { id, question, open, words, submissions } = wordCloud;
-      snapshot.wordCloud = { id, question, open, words: [...words.values()], submitted: submissions.has(identity) };
+      snapshot.wordCloud = { id, question, open, submitted: submissions.has(identity) };
+      if (identity.teacher || !open) {
+        snapshot.wordCloud.words = [...words.values()];
+        snapshot.wordCloud.participants = wordCloud.participants ?? this.activityAttendance(room, submissions);
+      }
     }
     if (poll) {
       const { id, question, options, open, counts, votes } = poll;
       snapshot.survey = { id, question, options, open, choice: votes.get(identity) ?? null };
-      if (identity.teacher) snapshot.survey.counts = counts;
+      if (identity.teacher || !open) {
+        snapshot.survey.counts = [...counts];
+        snapshot.survey.participants = poll.participants ?? this.activityAttendance(room, votes.keys());
+      }
     }
     return snapshot;
   }
@@ -242,6 +253,31 @@ export class ClassroomHub {
       member.events = member.events.filter(event => event.type !== 'classroom');
       this.send(member, this.classroomSnapshot(member));
     }
+  }
+
+  activityAttendance(room, submissions) {
+    const participants = new Set(submissions);
+    for (const { identity } of room.members) {
+      if (!identity.teacher) participants.add(identity);
+    }
+    return participants.size;
+  }
+
+  updateActivityAttendance(room) {
+    if (!room.lesson.poll?.open && !room.lesson.wordCloud?.open) return;
+    room.lesson.version++;
+    this.updateClassroom(room, [...room.members].filter(({ identity }) => identity.teacher));
+  }
+
+  activityPublicationError(lesson) {
+    if (lesson.breakout) return '請先召回全班，再發布課堂活動。';
+    if (lesson.poll?.open) return '請先結束目前的調查。';
+    if (lesson.wordCloud?.open) return '請先結束目前的文字雲。';
+    return null;
+  }
+
+  presentActivityResult(lesson, kind, id) {
+    lesson.activityResult = { kind, id, sequence: lesson.version + 1 };
   }
 
   archivePoll(room) {
@@ -391,6 +427,9 @@ export class ClassroomHub {
     if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以管理分組。' });
     if (action === 'start') {
       if (round) return jsonResponse(409, { error: '已有一輪分組進行中。' });
+      if (lesson.poll?.open || lesson.wordCloud?.open) {
+        return jsonResponse(409, { error: '請先結束目前的課堂活動，再開始分組。' });
+      }
       const { count, minutes, assignments } = data;
       const students = [...room.members].filter(person => !person.identity.teacher);
       if (!Number.isInteger(count) || count < 2 || count > Math.min(30, students.length) ||
@@ -466,7 +505,6 @@ export class ClassroomHub {
     room.lesson.closing = true;
     room.lesson.ended = true;
     clearTimeout(room.lesson.timeout);
-    clearTimeout(room.lesson.cloudUpdate);
     clearTimeout(room.lesson.breakout?.timer);
     clearTimeout(room.rosterTimer);
     this.endedClasses.set(room.id, room.lesson.title);
@@ -501,12 +539,16 @@ export class ClassroomHub {
     } else {
       if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以操作。' });
       if (data.action === 'publish') {
-        if (cloud?.open) return jsonResponse(409, { error: '請先結束目前的文字雲。' });
+        const error = this.activityPublicationError(lesson);
+        if (error) return jsonResponse(409, { error });
         const question = typeof data.question === 'string' ? data.question.trim() : '';
         if (!question || question.length > 240) return jsonResponse(400, { error: '請輸入 1 到 240 字的題目。' });
         lesson.wordCloud = { id: crypto.randomUUID(), question, open: true, words: new Map(), submissions: new Set() };
+        lesson.activityResult = null;
       } else if (data.action === 'close' && cloud?.open && data.cloud === cloud.id) {
         cloud.open = false;
+        cloud.participants = this.activityAttendance(room, cloud.submissions);
+        this.presentActivityResult(lesson, 'cloud', cloud.id);
       } else {
         return jsonResponse(409, { error: '目前沒有可結束的文字雲。' });
       }
@@ -514,15 +556,9 @@ export class ClassroomHub {
     this.archiveWordCloud(room);
     lesson.version++;
     if (data.action === 'submit') {
-      lesson.cloudUpdate ??= setTimeout(() => {
-        lesson.cloudUpdate = null;
-        this.updateClassroom(room);
-      }, 120);
-    } else {
-      clearTimeout(lesson.cloudUpdate);
-      lesson.cloudUpdate = null;
-      this.updateClassroom(room);
-    }
+      const teachers = [...room.members].filter(person => person.identity.teacher);
+      this.updateClassroom(room, teachers);
+    } else this.updateClassroom(room);
     return jsonResponse(200, this.classroomSnapshot(member));
   }
 
@@ -1011,6 +1047,18 @@ export class ClassroomHub {
       if (teacher) this.updateClassroom(room, [teacher]);
       return jsonResponse(200, this.classroomSnapshot(member));
     }
+    if (path === '/class-poll' && data.action === 'show-result') {
+      if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以公布結果。' });
+      const error = this.activityPublicationError(lesson);
+      if (error) return jsonResponse(409, { error });
+      const kind = data.activity === 'word-cloud' ? 'cloud' : 'poll';
+      const activity = kind === 'cloud' ? lesson.wordCloud : lesson.poll;
+      if (!activity || activity.id !== data.id) return jsonResponse(409, { error: '活動結果已更新。' });
+      this.presentActivityResult(lesson, kind, activity.id);
+      lesson.version++;
+      this.updateClassroom(room);
+      return jsonResponse(200, this.classroomSnapshot(member));
+    }
     if (path === '/class-poll' && data.activity === 'word-cloud') {
       return this.handleWordCloud(member, data);
     }
@@ -1020,7 +1068,8 @@ export class ClassroomHub {
       return jsonResponse(200, { title: lesson.title });
     }
     if (data.action === 'publish') {
-      if (lesson.poll?.open) return jsonResponse(409, { error: '請先結束目前的調查。' });
+      const error = this.activityPublicationError(lesson);
+      if (error) return jsonResponse(409, { error });
       const question = typeof data.question === 'string' ? data.question.trim() : '';
       const options = Array.isArray(data.options) ? data.options.map(text =>
         typeof text === 'string' ? text.trim() : '') : [];
@@ -1029,8 +1078,11 @@ export class ClassroomHub {
         return jsonResponse(400, { error: '請輸入題目與 2 到 6 個不同的選項，每個選項最多 80 字。' });
       }
       lesson.poll = { id: crypto.randomUUID(), question, options, open: true, counts: options.map(() => 0), votes: new Map() };
+      lesson.activityResult = null;
     } else if (data.action === 'close' && lesson.poll?.open && data.poll === lesson.poll.id) {
       lesson.poll.open = false;
+      lesson.poll.participants = this.activityAttendance(room, lesson.poll.votes.keys());
+      this.presentActivityResult(lesson, 'poll', lesson.poll.id);
     } else {
       return jsonResponse(409, { error: '目前沒有可結束的調查。' });
     }
@@ -1461,6 +1513,7 @@ export class ClassroomHub {
         }
         this.moveClassroomMedia(member, this.breakoutGroup(member) ?? room.lesson.mainMedia);
         this.publishBreakouts(room, member);
+        if (!member.identity.teacher) this.updateActivityAttendance(room);
       } else {
         this.publishRoster(room);
       }

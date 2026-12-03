@@ -5,5 +5,7 @@ CF_REALTIME_APP_SECRET=replace-with-cloudflare-realtime-app-secret
 # 選配：Cloudflare Realtime TURN（強烈建議，提升校園與行動網路連線率）
 # CF_TURN_KEY_ID=replace-with-turn-key-id
 # CF_TURN_API_TOKEN=replace-with-turn-api-token
+# 選配：即時字幕校對與多語翻譯，請使用測試帳號的金鑰
+# GEMINI_API_KEY=replace-with-gemini-api-key
 # 選配：若需由原本 Sites 閘道轉送並驗證金鑰
 # CLASSROOM_ORIGIN_RELAY_KEY=64-char-hex-key

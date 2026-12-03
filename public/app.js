@@ -1,6 +1,6 @@
 import { download } from './download.js';
 import { lessonRecording } from './lesson-recording.js';
-import { openActivityDraft } from './teacher-tools.js';
+import { openActivityDraft, openDraftLibrary } from './teacher-tools.js';
 import { classroomResponse, readChatFile } from './attachments.js';
 
 const view = Object.fromEntries(
@@ -175,24 +175,17 @@ function useClassroomTitle() {
 
 function configureTeacherTools(pollSupported = true) {
   if (!pollSupported) return;
-  for (const [id, kind] of [['prepare-cloud', 'word-cloud'], ['prepare-breakout', 'breakout']]) {
+  for (const [id, kind] of [['prepare-poll', 'poll'], ['prepare-cloud', 'word-cloud']]) {
     view[id].hidden = false;
-    view[id].onclick = () => openActivityDraft(view, kind, status);
+    view[id].onclick = () => openDraftLibrary(view, kind);
   }
+  view['prepare-breakout'].hidden = false;
+  view['prepare-breakout'].onclick = () => openActivityDraft(view, 'breakout', status);
   if (document.documentElement.hasAttribute('data-cloud-classroom')) {
     const history = view['show-class-history'];
     history.hidden = false;
     history.href = (apiPrefix || '/ntputec') + '/teacher/history';
   }
-  view['prepare-poll'].hidden = false;
-  view['prepare-poll'].onclick = async () => {
-    try {
-      const { openDraftEditor } = await import('./classroom.js');
-      openDraftEditor(view, status);
-    } catch (error) {
-      report(error);
-    }
-  };
 }
 
 function showClassEnded(title) {
@@ -420,9 +413,11 @@ async function post(path, payload, signal) {
     keepalive: path === '/leave',
     signal,
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '伺服器連線失敗。');
-  return data;
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw Object.assign(new Error(data?.error || '伺服器連線失敗。'), { status: response.status });
+  }
+  return response.json();
 }
 
 function closeConnection() {
@@ -594,8 +589,19 @@ async function handleSignal(event) {
 }
 
 async function receiveEvents(current) {
+  let retryDelay = 500;
   while (session === current) {
-    const { events } = await post('/events', { token: current.token }, current.events.signal);
+    let events;
+    try {
+      ({ events } = await post('/events', { token: current.token }, current.events.signal));
+      retryDelay = 500;
+    } catch (error) {
+      const transient = error instanceof TypeError || [409, 429].includes(error.status) || error.status >= 500;
+      if (!current.requiredActivities || current.events.signal.aborted || !transient) throw error;
+      await new Promise(resolve => setTimeout(resolve, retryDelay));
+      retryDelay = Math.min(retryDelay * 2, 4000);
+      continue;
+    }
     for (const update of events) {
       if (session !== current) return;
       try {
@@ -666,6 +672,7 @@ async function enterRoom() {
     view['direct-remote'].hidden = grouped;
     view['group-panel'].hidden = !grouped;
     if (lesson) {
+      current.requiredActivities = Object.hasOwn(lesson, 'activityResult');
       roomFromUrl = room;
       if (!fixedEntry) {
         try { history.replaceState(null, '', url); } catch { /* The live room is still available. */ }

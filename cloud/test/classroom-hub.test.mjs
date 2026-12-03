@@ -110,6 +110,70 @@ function createHarness(bucket, { envOverrides = {}, captionRefiner } = {}) {
   return { hub, rt, env, call, storage, flush };
 }
 
+test('必填活動互斥，結束後同步匿名結果並保留學生的作答狀態', async () => {
+  const { call } = createHarness();
+  const post = (path, body) => call('/ntputec/' + path, 'POST', body);
+  const teacher = (await post('enter', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '教師', title: '必填互動',
+  })).json;
+  const teacherAction = (activity, action, fields) => post('class-poll', { token: teacher.token, activity, action, ...fields });
+  const join = (name, resume) => post('enter', { room: teacher.room, name, resume });
+  const classroomEvent = async token => {
+    const { json } = await post('events', { token });
+    return json.events.findLast(event => event.type === 'classroom');
+  };
+
+  const alice = (await join('學生甲')).json;
+  const poll = (await teacherAction(undefined, 'publish', { question: '同意嗎？', options: ['同意', '不同意'] })).json.survey;
+  assert.equal(poll.participants, 1);
+  assert.equal((await teacherAction('word-cloud', 'publish', { question: '一個關鍵詞？' })).status, 409);
+  assert.equal((await post('class-breakout', { token: teacher.token, action: 'start' })).status, 409);
+
+  const bob = (await join('遲到學生')).json;
+  assert.equal(bob.classroom.survey.id, poll.id);
+  assert.equal(bob.classroom.survey.choice, null);
+  assert.equal(bob.classroom.survey.counts, undefined);
+  assert.equal((await classroomEvent(teacher.token)).survey.participants, 2);
+
+  assert.equal((await post('class-vote', { token: alice.token, poll: poll.id, choice: 0 })).json.survey.choice, 0);
+  const rejoined = (await join('學生甲', alice.resume)).json;
+  assert.equal(rejoined.classroom.survey.choice, 0);
+  assert.equal(rejoined.classroom.survey.counts, undefined);
+  assert.equal((await post('class-poll', { token: bob.token, action: 'show-result', id: poll.id })).status, 403);
+
+  await teacherAction(undefined, 'close', { poll: poll.id });
+  const originalResults = await classroomEvent(bob.token);
+  assert.deepEqual(originalResults.survey.counts, [1, 0]);
+  assert.equal(originalResults.survey.participants, 2);
+  assert.equal(originalResults.survey.choice, null);
+  assert.equal(originalResults.activityResult.kind, 'poll');
+  assert.equal((await post('class-vote', { token: bob.token, poll: poll.id, choice: 1 })).status, 409);
+
+  await teacherAction(undefined, 'show-result', { id: poll.id });
+  const replay = await classroomEvent(bob.token);
+  assert.deepEqual(replay.survey.counts, originalResults.survey.counts);
+  assert.ok(replay.activityResult.sequence > originalResults.activityResult.sequence);
+  assert.equal((await teacherAction(undefined, 'show-result', { id: 'old-id' })).status, 409);
+
+  const cloud = (await teacherAction('word-cloud', 'publish', { question: '一個關鍵詞？' })).json.wordCloud;
+  assert.equal((await teacherAction(undefined, 'publish', { question: '下一題？', options: ['甲', '乙'] })).status, 409);
+  assert.equal((await teacherAction(undefined, 'show-result', { id: poll.id })).status, 409);
+  const submitWord = await post('class-poll', {
+    token: rejoined.token, activity: 'word-cloud', action: 'submit', cloud: cloud.id, word: '遷移',
+  });
+  assert.equal(submitWord.json.wordCloud.submitted, true);
+  assert.equal(submitWord.json.wordCloud.words, undefined);
+  assert.deepEqual((await classroomEvent(teacher.token)).wordCloud.words, [{ text: '遷移', count: 1 }]);
+  assert.equal((await classroomEvent(bob.token)).activityResult, null);
+  await teacherAction('word-cloud', 'close', { cloud: cloud.id });
+  const words = await classroomEvent(bob.token);
+  assert.equal(words.activityResult.kind, 'cloud');
+  assert.deepEqual(words.wordCloud.words, [{ text: '遷移', count: 1 }]);
+  assert.equal(words.wordCloud.participants, 2);
+  assert.equal(words.wordCloud.submitted, false);
+  await post('class-end', { token: teacher.token });
+});
+
 test('完整固定課堂流程：開課、入班、互動、分組隔離、Cloudflare Realtime 影音與留言匯出', async () => {
   const { call, rt } = createHarness();
 
@@ -205,6 +269,9 @@ test('完整固定課堂流程：開課、入班、互動、分組隔離、Cloud
   assert.equal(voteRes.status, 200);
   assert.equal(voteRes.json.survey.choice, 0);
   assert.equal(voteRes.json.survey.counts, undefined);
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, action: 'close', poll: pollId,
+  })).status, 200);
 
   const firstCloud = await call('/ntputec/class-poll', 'POST', {
     token: teacher.token, action: 'publish', activity: 'word-cloud', question: '關鍵概念？',
@@ -220,8 +287,12 @@ test('完整固定課堂流程：開課、入班、互動、分組隔離、Cloud
   assert.equal((await call('/ntputec/class-poll', 'POST', {
     token: teacher.token, action: 'close', activity: 'word-cloud', cloud: firstCloudId,
   })).status, 200);
-  assert.equal((await call('/ntputec/class-poll', 'POST', {
+  const nextCloudRes = await call('/ntputec/class-poll', 'POST', {
     token: teacher.token, action: 'publish', activity: 'word-cloud', question: '課後印象？',
+  });
+  assert.equal(nextCloudRes.status, 200);
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, action: 'close', activity: 'word-cloud', cloud: nextCloudRes.json.wordCloud.id,
   })).status, 200);
 
   // 9. 分組討論：分成 2 組並檢查跨組訂閱隔離

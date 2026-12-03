@@ -309,10 +309,12 @@
           </form>
           <ul id="poll-results" class="poll-results" aria-label="投票統計" hidden></ul>
           <button id="close-poll" hidden>結束調查</button>
+          <button id="show-poll-result" type="button" hidden>再次公布結果</button>
           <div id="poll-tools" hidden>
             <p id="saved-poll"></p>
             <ol id="draft-option-preview" aria-label="草稿選項"></ol>
-            <button id="edit-poll">編輯投票草稿</button>
+            <button id="choose-poll-draft" type="button">選擇草稿</button>
+            <button id="edit-poll" type="button">編輯本次投票</button>
             <button id="launch-poll" class="primary">開始調查</button>
           </div>
         </section>
@@ -322,9 +324,13 @@
             <button id="close-cloud-panel" class="panel-close" type="button" aria-label="關閉文字雲">✕</button>
           </div>
           <form id="cloud-publish" hidden>
+            <div class="draft-actions">
+              <button id="choose-cloud-draft" type="button">選擇草稿</button>
+              <button id="save-cloud-draft" type="button">另存新草稿</button>
+            </div>
             <label for="cloud-topic">文字雲題目</label>
             <textarea id="cloud-topic" maxlength="240" rows="2" required></textarea>
-            <button id="launch-cloud" class="primary" type="submit">開始收集關鍵詞</button>
+            <button id="launch-cloud" class="primary" type="submit">發布文字雲</button>
           </form>
           <p id="cloud-question" class="activity-text" hidden></p>
           <p id="cloud-status" role="status"></p>
@@ -335,10 +341,40 @@
           </form>
           <ul id="cloud-words" class="cloud-words" aria-label="關鍵詞與出現次數" hidden></ul>
           <button id="close-cloud" type="button" hidden>結束文字雲</button>
+          <button id="show-cloud-result" type="button" hidden>再次公布結果</button>
         </section>
       </aside>
       </div>
     </section>
+    <dialog id="activity-dialog" class="activity-panel teacher-dialog" aria-labelledby="activity-dialog-title">
+      <header class="panel-header">
+        <h2 id="activity-dialog-title" tabindex="-1"></h2>
+        <button id="close-activity-result" type="button" class="panel-close" aria-label="收合活動結果" hidden>✕</button>
+      </header>
+      <p id="activity-required-note" hidden>請送出答案後繼續上課。</p>
+      <div id="activity-dialog-content"></div>
+      <p id="activity-dialog-error" role="alert" hidden></p>
+    </dialog>
+    <dialog id="draft-library" class="activity-panel teacher-dialog" aria-labelledby="draft-library-title">
+      <div class="panel-header">
+        <h2 id="draft-library-title"></h2>
+        <button id="close-draft-library" type="button" class="panel-close" aria-label="關閉草稿清單">✕</button>
+      </div>
+      <div class="draft-actions">
+        <button id="add-library-draft" type="button" class="primary">新增草稿</button>
+        <button id="toggle-library-drafts" type="button" aria-expanded="false" hidden>查看全部</button>
+      </div>
+      <p id="draft-library-empty" hidden>還沒有草稿。</p>
+      <ul id="draft-library-list" aria-label="已儲存的草稿"></ul>
+      <section id="draft-delete-confirm" aria-label="刪除草稿確認" hidden>
+        <p id="draft-delete-question"></p>
+        <div class="draft-actions">
+          <button id="cancel-draft-delete" type="button">取消</button>
+          <button id="confirm-draft-delete" type="button">確認刪除</button>
+        </div>
+      </section>
+      <p id="draft-library-status" role="status" hidden></p>
+    </dialog>
     <dialog id="activity-draft" class="activity-panel teacher-dialog" aria-labelledby="activity-draft-title">
       <form id="activity-draft-form">
         <h2 id="activity-draft-title"></h2>
@@ -373,8 +409,8 @@
         <p id="draft-state" role="status"></p>
         <div class="draft-actions">
           <button id="cancel-draft" type="button">取消</button>
-          <button id="clear-draft" type="button" hidden>清除草稿</button>
-          <button class="primary" type="submit">儲存草稿</button>
+          <button id="submit-poll-draft" class="primary" type="submit">儲存草稿</button>
+          <button id="save-new-poll-draft" type="submit" hidden>另存新草稿</button>
         </div>
       </form>
     </dialog>

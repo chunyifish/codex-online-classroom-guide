@@ -4,17 +4,18 @@
 
 ## 1. 下載及測試
 
-安裝 Git 和 Node.js 24 LTS，開啟終端機並執行下列指令。Windows PowerShell 若無法執行 `npm.ps1`，將指令中的 `npm` 改用 `npm.cmd`。
+安裝 Git 和 Node.js 24 或較新的 LTS 版本，開啟終端機並執行下列指令。Windows PowerShell 若無法執行 `npm.ps1`，將指令中的 `npm` 改用 `npm.cmd`。
 
 ```sh
 git clone https://github.com/chunyifish/codex-online-classroom-guide.git
 cd codex-online-classroom-guide
 node --version
 npm --prefix cloud ci
+npm --prefix cloud run sync-public
 npm --prefix cloud test
 ```
 
-四項測試都應通過。測試涵蓋師生權限、課堂互動、入口改寫和 Realtime 請求格式，影音服務與儲存層採測試替身。部署時會從根目錄的 `public/` 同步共用前端，並保留雲端版專用的 `cloud/public/group.js`。
+目前基準為 13 項測試。測試涵蓋師生權限、課堂互動、入口改寫與 Realtime 請求格式，使用 Node.js 的 SQLite 並以測試替身模擬 Realtime 與 R2。共用前端從根目錄的 `public/` 同步，雲端版 `cloud/public/group.js` 另行維護。
 
 ## 2. 準備自己的 Cloudflare 帳號
 
@@ -26,6 +27,8 @@ npm --prefix cloud test
 Cloudflare 文件查閱日期為 2026-12-01。試教前可核對帳號適用的 Workers、Durable Objects 和 Realtime 用量限制。 [Workers 定價](https://developers.cloudflare.com/workers/platform/pricing/) · [Durable Objects 定價](https://developers.cloudflare.com/durable-objects/platform/pricing/)
 
 ## 3. 部署雲端教室
+
+以下是建立新 Worker 的流程。已有正式教室時，依[既有教室的版本更新步驟](重建與排錯.md#更新既有-cloudflare-教室)保留原資料綁定、機密與設定。
 
 ### Windows 互動式腳本
 
@@ -56,6 +59,12 @@ npx wrangler secret put CF_TURN_KEY_ID
 npx wrangler secret put CF_TURN_API_TOKEN
 ```
 
+如果需要即時字幕校對及翻譯，在 Worker 中另設 `GEMINI_API_KEY`。`GEMINI_CAPTION_MODEL` 是選用的模型設定，模型可用性依自己的帳號而定。未設定金鑰時，字幕可用瀏覽器語音辨識提供原文。
+
+```sh
+npx wrangler secret put GEMINI_API_KEY
+```
+
 正式機密存放在 Cloudflare 的 Worker Secrets。本機開發若需憑證，可複製 [`.dev.vars.example`](../cloud/.dev.vars.example) 為 `.dev.vars`，再填入測試帳號的值。GitHub 只需保留範例檔。 [Cloudflare 的機密設定說明](https://developers.cloudflare.com/workers/configuration/secrets/)
 
 ### 啟用聊天室附件
@@ -70,7 +79,7 @@ npx wrangler secret put CF_TURN_API_TOKEN
 
 1. 以學生身分開啟 `/ntputec`，確認明亮介面載入，未開課時顯示等候。可另查 `/ntputec/fixed-class`，確認回傳 HTTP 200，未開課時內容為 `{}`。
 2. 從 `/ntputec/teacher` 輸入自己設定的密碼開課。從教師頁複製學生入口，確認網址指向這次部署，再用另一個瀏覽器工作階段入班。
-3. 用教師電腦與行動網路手機實測雙向相機和聲音、教材分享、聊天室、投票與文字雲。分組至少需要兩位學生。再確認教師可召回全班、結束課堂及匯出留言。
+3. 用教師電腦與行動網路手機實測雙向相機和聲音、教材分享及聊天。投票與文字雲各存多則草稿，確認可在課中選用並發布，學生立即看到必填視窗，結束後全班可看結果。分組至少需要兩位學生。再確認教師可召回全班、結束課堂及匯出留言。完整步驟見[師生驗收順序](重建與排錯.md#師生驗收順序)。
 4. 首次開啟子網域若遇到 TLS 憑證錯誤，可稍候重試，並在 **Workers & Pages → Settings → Domains & Routes** 確認 `workers.dev` 已啟用。
 
 兩個公開入口與課堂查詢已在原始部署通過 HTTP 檢查。2026-12-01 的實測紀錄確認修正後可開課、入班、傳送相機和分享畫面。跨網路實機影音與容量須在各自部署的環境驗收。
