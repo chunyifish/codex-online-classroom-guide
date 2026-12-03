@@ -15,7 +15,7 @@ npm --prefix cloud run sync-public
 npm --prefix cloud test
 ```
 
-目前基準為 13 項測試。測試涵蓋師生權限、課堂互動、入口改寫與 Realtime 請求格式，使用 Node.js 的 SQLite 並以測試替身模擬 Realtime 與 R2。共用前端從根目錄的 `public/` 同步，雲端版 `cloud/public/group.js` 另行維護。
+目前基準為 18 項測試。測試涵蓋師生權限、課堂互動、字幕暫譯、入口改寫與 Realtime 請求格式，使用 Node.js 的 SQLite 並以測試替身模擬 Realtime 與 R2。共用前端從根目錄的 `public/` 同步，雲端版 `cloud/public/group.js` 另行維護。
 
 ## 2. 準備自己的 Cloudflare 帳號
 

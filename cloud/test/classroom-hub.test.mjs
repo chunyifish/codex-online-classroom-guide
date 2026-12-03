@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { ClassroomHub } from '../src/classroom-hub.js';
-import { CAPTION_LANGUAGES, refineCaption } from '../src/caption.js';
+import { CAPTION_LANGUAGES, captionPreviewFragment, refineCaption } from '../src/caption.js';
 import { issueHistoryToken, verifyHistoryToken } from '../src/chat-store.js';
 import { createRealtimeSession, generateIceServers } from '../src/realtime.js';
 import worker from '../src/worker.js';
@@ -806,6 +806,121 @@ test('refineCaption 清除金鑰換行、透過標頭送出並回傳五語校對
   assert.equal(limited.fallback, true);
   assert.equal(limited.rateLimited, true);
   assert.equal(limited.texts.zh, '限流降級測試');
+});
+
+test('Gemini 暫譯請求僅產生課堂使用的外語', async () => {
+  const result = await refineCaption({ GEMINI_API_KEY: 'test-key' }, {
+    rawText: '今天我們先來討論學習目標與課程安排，',
+    preview: true,
+    languages: ['en', 'vi'],
+  }, async (_url, request) => {
+    const body = JSON.parse(request.body);
+    assert.deepEqual(body.generationConfig.responseSchema.required, ['en', 'vi']);
+    assert.match(body.systemInstruction.parts[0].text, /provisional/);
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ en: 'Lesson goals', vi: 'Mục tiêu học tập' }) }] } }] });
+  });
+  assert.deepEqual(result.texts, { en: 'Lesson goals', vi: 'Mục tiêu học tập' });
+});
+
+test('外語暫譯在長句定稿前發送，僅翻需要的語言，定稿仍保留五語逐字稿', async t => {
+  const fragment = '今天我們先來討論學習目標與課程安排，';
+  const raw = fragment + '接下來是分組的實作活動';
+  assert.equal(captionPreviewFragment(raw), fragment);
+  assert.equal(captionPreviewFragment('大家好'), '');
+  assert.equal(captionPreviewFragment('首先討論課程目標以及整體安排然後', '首先討論課程目標以及整體安排接著'),
+    '首先討論課程目標以及整體安排');
+  let releasePreview;
+  let previewStarted;
+  const started = new Promise(resolve => { previewStarted = resolve; });
+  const preview = new Promise(resolve => { releasePreview = resolve; });
+  const calls = [];
+  const { call, storage, hub } = createHarness(undefined, {
+    envOverrides: { GEMINI_API_KEY: 'test-gemini-key' },
+    async captionRefiner(_env, payload) {
+      calls.push(payload);
+      if (payload.preview) { previewStarted(); return preview; }
+      return { texts: Object.fromEntries(payload.languages.map(code => [code, code + ' 完整結果'])) };
+    },
+  });
+  const post = (path, data) => call('/ntputec/' + path, 'POST', data);
+  const host = (await post('enter', { fixedTeacher: true, teacherCode: 'secret-pass', name: '教師', title: '字幕延遲驗收' })).json;
+  assert.equal(host.classroom.captionPreviewEnabled, true);
+  t.after(async () => {
+    releasePreview({ fallback: true });
+    await post('class-end', { token: host.token });
+  });
+  const student = (await post('enter', { room: host.room, name: '學生' })).json;
+  const studentCaption = async id => (await post('events', { token: student.token })).json.events.find(e => e.id === id);
+  const send = (id, kind, text, update) => post('class-caption', { token: host.token, id, kind, text, update });
+  const id = crypto.randomUUID();
+
+  await send(id, 'interim', fragment, 1);
+  assert.equal(calls.length, 0);
+  assert.equal((await studentCaption(id)).texts.zh, fragment);
+  assert.equal((await post('class-caption', { token: student.token, kind: 'language', language: 'en' })).status, 200);
+  assert.equal((await post('class-caption', { token: student.token, kind: 'language', language: 'invalid' })).status, 400);
+
+  const pending = send(id, 'interim', raw, 2);
+  await started;
+  assert.equal((await studentCaption(id)).texts.zh, raw);
+  assert.deepEqual(calls[0].languages, ['en']);
+  assert.equal(calls[0].rawText, fragment);
+  const latest = raw + '請大家先找自己的小組';
+  await send(id, 'interim', latest, 4);
+  await send(id, 'interim', fragment, 3);
+  releasePreview({ texts: { en: 'A provisional translation.', ja: '忽略未請求的語言' } });
+  await pending;
+  const draft = await studentCaption(id);
+  assert.equal(draft.preview, true);
+  assert.equal(draft.interim, true);
+  assert.deepEqual(draft.texts, { zh: latest, en: 'A provisional translation.' });
+  assert.equal(storage.sql.exec('SELECT id FROM class_captions').toArray().length, 0);
+
+  await send(id, 'final', latest + '。');
+  const final = await studentCaption(id);
+  assert.equal(final.seq, draft.seq);
+  assert.equal(final.revision, 2);
+  assert.equal(final.texts.en, 'en 完整結果');
+  assert.deepEqual(Object.keys(final.texts), CAPTION_LANGUAGES);
+  assert.equal(storage.sql.exec('SELECT id FROM class_captions').toArray().length, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(hub.members.get(student.token).captionLanguage, 'en');
+});
+
+test('正在翻譯的舊暫稿在定稿或關閉字幕後不會再廣播', async t => {
+  for (const action of ['final', 'clear']) {
+    await t.test(action, async t => {
+      let started;
+      let finish;
+      const pendingStart = new Promise(resolve => { started = resolve; });
+      const pendingTranslation = new Promise(resolve => { finish = resolve; });
+      const { call, hub } = createHarness(undefined, {
+        envOverrides: { GEMINI_API_KEY: 'test-gemini-key' },
+        async captionRefiner(_env, payload) {
+          if (payload.preview) { started(); return pendingTranslation; }
+          return { texts: { zh: payload.rawText, en: 'This is final.' } };
+        },
+      });
+      const post = (path, data) => call('/ntputec/' + path, 'POST', data);
+      const host = (await post('enter', { fixedTeacher: true, teacherCode: 'secret-pass', name: '教師', title: '字幕順序' })).json;
+      t.after(async () => {
+        finish({ fallback: true });
+        await post('class-end', { token: host.token });
+      });
+      const student = (await post('enter', { room: host.room, name: '學生' })).json;
+      await post('class-caption', { token: student.token, kind: 'language', language: 'en' });
+      const data = { token: host.token, id: crypto.randomUUID(), text: '我們一起來討論這堂課的教學目標，接著是課堂實作' };
+      const preview = post('class-caption', { ...data, kind: 'interim' });
+      await pendingStart;
+      await post('class-caption', { ...data, kind: action });
+      finish({ texts: { en: 'Late provisional result.' } });
+      await preview;
+      const captions = hub.members.get(student.token).events.filter(event => event.type === 'caption');
+      assert.equal(captions.length, 1);
+      if (action === 'final') assert.equal(captions[0].texts.en, 'This is final.');
+      else assert.equal(captions[0].clear, true);
+    });
+  }
 });
 
 test('即時字幕權限、草稿到五語精修、失敗降級、分組隔離與課後逐字稿清理', async () => {

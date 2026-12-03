@@ -33,6 +33,23 @@ export function isFillerCaption(text) {
   return !trimmed || FILLER_ONLY_PATTERN.test(trimmed);
 }
 
+export function captionPreviewFragment(text, previous = '') {
+  const sample = text.slice(0, 160);
+  const lastBoundary = [...sample.matchAll(/[，。！？、；：,.!?;:]/gu)].at(-1);
+  const phrase = lastBoundary ? sample.slice(0, lastBoundary.index + 1) : '';
+  if ((phrase.match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= 10) return phrase;
+
+  // Unpunctuated Web Speech drafts can still have a prefix that survived consecutive results.
+  let end = 0;
+  while (end < sample.length && end < previous.length && sample[end] === previous[end]) end++;
+  let stable = sample.slice(0, end);
+  if (/[a-z0-9]/i.test(sample[end] ?? '') || /[a-z0-9]/i.test(previous[end] ?? '')) {
+    stable = stable.replace(/[a-z0-9]+$/i, '');
+  }
+  stable = stable.trim();
+  return (stable.match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= 12 ? stable : '';
+}
+
 function candidateModels(configured, preferred) {
   const list = [];
   for (const name of [preferred, configured, ...FALLBACK_MODELS]) {
@@ -100,7 +117,7 @@ async function discoverFlashModels(apiKey, fetchImpl) {
 
 export async function refineCaption(
   env,
-  { lessonTitle = '', recentContext = [], rawText, languages, preferredModel } = {},
+  { lessonTitle = '', recentContext = [], rawText, languages, preferredModel, preview = false } = {},
   fetchImpl = fetch,
 ) {
   const cleanedRaw = typeof rawText === 'string' ? rawText.trim() : '';
@@ -115,25 +132,30 @@ export async function refineCaption(
   const queue = candidateModels(configuredModel, preferredModel);
   const tried = new Set();
   let discovered = false;
-  const targetLanguages = normalizeCaptionLanguages(languages);
+  const requested = normalizeCaptionLanguages(languages);
+  const targetLanguages = preview ? requested.filter(code => code !== 'zh') : requested;
+  if (!targetLanguages.length) return fallback;
+  const previewDeadline = preview ? Date.now() + 2300 : 0;
 
   const schemaProperties = {};
   for (const code of targetLanguages) {
     schemaProperties[code] = { type: 'STRING', description: LANGUAGE_NAMES[code] };
   }
 
-  const systemText = 'Fix Taiwan Traditional Chinese ASR errors/punctuation (zh) using lessonTitle and recentContext, then translate concisely into all requested languages. Return ONLY JSON with the exact language keys.';
+  const systemText = preview
+    ? 'Translate this provisional Traditional Chinese speech fragment concisely. Preserve its meaning without completing unfinished ideas. Return ONLY JSON with the requested language keys.'
+    : 'Fix Taiwan Traditional Chinese ASR errors/punctuation (zh) using lessonTitle and recentContext, then translate concisely into all requested languages. Return ONLY JSON with the exact language keys.';
 
   const userPayload = {
     lessonTitle,
-    recentContext: recentContext.slice(-2),
+    recentContext: recentContext.slice(preview ? -1 : -2),
     rawTranscript: cleanedRaw,
     languages: Object.fromEntries(targetLanguages.map(code => [code, LANGUAGE_NAMES[code]])),
   };
 
   const baseGenerationConfig = {
     temperature: 0.1,
-    maxOutputTokens: 300,
+    maxOutputTokens: preview ? 180 : 300,
     responseMimeType: 'application/json',
     responseSchema: {
       type: 'OBJECT',
@@ -158,14 +180,14 @@ export async function refineCaption(
         contents: [{ role: 'user', parts: [{ text: JSON.stringify(userPayload) }] }],
         generationConfig,
       }),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(preview ? Math.max(1, previewDeadline - Date.now()) : 5000),
     });
   };
 
   let lastStatus = null;
   let lastDetail = '';
 
-  while (queue.length && tried.size < 6) {
+  while (queue.length && tried.size < (preview ? 2 : 6) && (!preview || Date.now() < previewDeadline)) {
     const model = queue.shift();
     if (!model || tried.has(model)) continue;
     tried.add(model);
@@ -174,7 +196,7 @@ export async function refineCaption(
       const wantsThinking = model.startsWith('gemini-3');
       let response = await callModel(model, wantsThinking);
       // If Gemini rejects thinkingConfig with HTTP 400, immediately retry the same model without thinkingConfig.
-      if (response.status === 400 && wantsThinking) {
+      if (response.status === 400 && wantsThinking && (!preview || Date.now() < previewDeadline)) {
         response = await callModel(model, false);
       }
 
@@ -184,7 +206,7 @@ export async function refineCaption(
       if (!response.ok) {
         lastStatus = response.status;
         lastDetail = await readErrorSummary(response);
-        if ((response.status === 404 || response.status === 403) && !discovered) {
+        if (!preview && (response.status === 404 || response.status === 403) && !discovered) {
           discovered = true;
           const liveModels = await discoverFlashModels(apiKey, fetchImpl);
           for (const live of liveModels.reverse()) {
@@ -215,7 +237,7 @@ export async function refineCaption(
         const value = typeof parsed[code] === 'string' ? parsed[code].trim() : '';
         if (value) texts[code] = value;
       }
-      if (!texts.zh) texts.zh = cleanedRaw;
+      if (!preview && !texts.zh) texts.zh = cleanedRaw;
       return { texts, fallback: false, refined: true, model };
     } catch (error) {
       lastStatus = 'network';
@@ -223,6 +245,6 @@ export async function refineCaption(
     }
   }
 
-  console.error('Gemini caption refinement failed', { tried: [...tried], lastStatus, lastDetail });
+  if (!preview) console.error('Gemini caption refinement failed', { tried: [...tried], lastStatus, lastDetail });
   return { ...fallback, errorStatus: lastStatus, errorDetail: lastDetail };
 }

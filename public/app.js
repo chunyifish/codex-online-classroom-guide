@@ -722,6 +722,7 @@ async function enterRoom() {
         view,
         teacher: lesson.teacher,
         status,
+        previewTranslations: lesson.captionPreviewEnabled === true,
         send: data => post('/class-caption', { ...data, token }, events.signal),
         onTogglePopover: () => {
           if (lightTheme && view['light-tools-menu'].matches(':popover-open')) view['light-tools-menu'].hidePopover();

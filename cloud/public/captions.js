@@ -11,7 +11,7 @@ export const CAPTION_MODES = [
 
 const ALL_LANGUAGES = ['zh', 'en', 'ja', 'vi', 'th'];
 const VALID_MODES = new Set(CAPTION_MODES.map(([value]) => value));
-const INTERIM_THROTTLE_MS = 300;
+const INTERIM_THROTTLE_MS = 150;
 const FADE_AFTER_MS = 10000;
 
 function readSavedMode() {
@@ -39,7 +39,7 @@ function populateSelect(select, currentMode) {
   select.replaceChildren(...CAPTION_MODES.map(([value, label]) => new Option(label, value, false, value === currentMode)));
 }
 
-export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
+export function liveCaptions({ view, teacher, send, status, onTogglePopover, previewTranslations = false }) {
   let closed = false;
   let mode = readSavedMode();
   let capturing = false;
@@ -52,7 +52,9 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
   let currentId = crypto.randomUUID();
   let pendingInterim = '';
   let lastInterimSentAt = 0;
+  let interimSequence = 0;
   let consecutiveErrors = 0;
+  let localPreview = null;
   const lines = new Map();
 
   const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
@@ -99,10 +101,9 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
       return;
     }
     const allSorted = [...lines.values()].sort((a, b) => a.seq - b.seq);
-    const visible = (mode === 'zh'
-      ? allSorted.filter(entry => Boolean(entry.texts?.zh))
-      : allSorted.filter(entry => Boolean(entry.texts?.[mode]))
-    ).slice(-1);
+    const visible = mode === 'zh' && localPreview
+      ? [localPreview]
+      : allSorted.filter(entry => Boolean(entry.texts?.[mode])).slice(-1);
 
     if (!visible.length) {
       if (teacher && capturing) {
@@ -122,7 +123,7 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
     list.replaceChildren(...visible.map(entry => {
       const item = document.createElement('div');
       item.className = 'caption-line';
-      if (mode === 'zh' && entry.interim) item.classList.add('is-interim');
+      if (mode === 'zh' ? entry.interim : entry.preview) item.classList.add('is-interim');
 
       const primaryEl = document.createElement('p');
       primaryEl.className = 'caption-primary';
@@ -139,6 +140,7 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
     fadeTimer = setTimeout(() => {
       if (closed) return;
       lines.clear();
+      localPreview = null;
       renderLines();
     }, FADE_AFTER_MS);
   }
@@ -150,6 +152,11 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
     if (menuSelect && menuSelect.value !== mode) menuSelect.value = mode;
     if (barSelect && barSelect.value !== mode) barSelect.value = mode;
     renderLines();
+    announceLanguage();
+  }
+
+  function announceLanguage() {
+    if (previewTranslations) postCaption({ kind: 'language', language: mode });
   }
 
   function postCaption(payload) {
@@ -158,7 +165,7 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
       if (closed || payload.kind !== 'final' || !result) return;
       if (result.errorStatus && result.errorStatus !== 'missing-key') {
         const detail = result.errorDetail ? `：${result.errorDetail}` : '';
-        status(`Gemini 翻譯失敗（${result.errorStatus}${detail}），目前顯示中文原文。`);
+        status(`Gemini 翻譯失敗（${result.errorStatus}${detail}），暫時保留可用字幕。`);
       }
     }).catch(() => { /* Transient network errors should not interrupt speech recognition. */ });
   }
@@ -170,7 +177,7 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
     pendingInterim = '';
     if (!text || !capturing || !micActive || closed) return;
     lastInterimSentAt = Date.now();
-    postCaption({ id: currentId, kind: 'interim', text, languages: ALL_LANGUAGES });
+    postCaption({ id: currentId, kind: 'interim', text, update: ++interimSequence });
   }
 
   function queueInterim(text) {
@@ -181,6 +188,12 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
     } else if (!interimTimer) {
       interimTimer = setTimeout(flushInterim, INTERIM_THROTTLE_MS - elapsed);
     }
+  }
+
+  function showLocalCaption(id, text, interim) {
+    localPreview = { id, interim, texts: { zh: text } };
+    scheduleFade();
+    if (mode === 'zh') renderLines();
   }
 
   function stopRecognition() {
@@ -201,6 +214,7 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
   function startRecognition() {
     if (closed || !teacher || !capturing || !micActive || running || !SpeechRecognitionCtor) return;
     stopRecognition();
+    lastInterimSentAt = 0;
     const rec = new SpeechRecognitionCtor();
     rec.lang = 'zh-TW';
     rec.continuous = true;
@@ -216,23 +230,26 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
     rec.onresult = event => {
       if (closed || recognition !== rec || !capturing || !micActive) return;
       consecutiveErrors = 0;
-      let interimChunk = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i];
+        if (!result.isFinal) continue;
         const transcript = result[0]?.transcript?.trim() ?? '';
         if (!transcript) continue;
-        if (result.isFinal) {
-          clearTimeout(interimTimer);
-          interimTimer = null;
-          pendingInterim = '';
-          const id = currentId;
-          currentId = crypto.randomUUID();
-          postCaption({ id, kind: 'final', text: transcript, languages: ALL_LANGUAGES });
-        } else {
-          interimChunk += transcript;
-        }
+        clearTimeout(interimTimer);
+        interimTimer = null;
+        pendingInterim = '';
+        lastInterimSentAt = 0;
+        const id = currentId;
+        currentId = crypto.randomUUID();
+        showLocalCaption(id, transcript, false);
+        postCaption({ id, kind: 'final', text: transcript, languages: ALL_LANGUAGES });
       }
-      if (interimChunk) queueInterim(interimChunk);
+      const interimChunk = Array.from(event.results).filter(result => !result.isFinal)
+        .map(result => result[0]?.transcript ?? '').join('').trim();
+      if (interimChunk) {
+        showLocalCaption(currentId, interimChunk, true);
+        queueInterim(interimChunk);
+      }
     };
 
     rec.onerror = event => {
@@ -262,6 +279,8 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
       if (recognition !== rec) return;
       running = false;
       recognition = null;
+      if (pendingInterim) flushInterim();
+      currentId = crypto.randomUUID();
       if (!closed && capturing && micActive) {
         const delay = consecutiveErrors > 0 ? Math.min(3000, 300 * (2 ** consecutiveErrors)) : 300;
         clearTimeout(restartTimer);
@@ -301,6 +320,7 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
       capturing = false;
       stopRecognition();
       lines.clear();
+      localPreview = null;
       syncToggleLabel();
       renderLines();
       postCaption({ kind: 'clear' });
@@ -317,6 +337,7 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
 
   syncToggleLabel();
   renderLines();
+  announceLanguage();
 
   return {
     receive(event) {
@@ -324,19 +345,22 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
       if (event.clear) {
         clearTimeout(fadeTimer);
         lines.clear();
+        localPreview = null;
         renderLines();
         return;
       }
       const existing = lines.get(event.id);
       if (existing && existing.revision > event.revision) return;
+      if (localPreview?.id === event.id && (event.revision ?? 0) >= 1) localPreview = null;
       lines.set(event.id, {
         id: event.id,
         seq: event.seq ?? existing?.seq ?? Date.now(),
         revision: event.revision ?? 0,
         speaker: event.speaker ?? existing?.speaker ?? '',
         interim: Boolean(event.interim),
+        preview: Boolean(event.preview),
         refined: Boolean(event.refined),
-        texts: { ...(existing?.texts ?? {}), ...(event.texts ?? {}) },
+        texts: event.refined ? { ...event.texts } : { ...(existing?.texts ?? {}), ...(event.texts ?? {}) },
         at: event.at ?? existing?.at ?? '',
       });
       if (lines.size > 6) {
@@ -353,13 +377,17 @@ export function liveCaptions({ view, teacher, send, status, onTogglePopover }) {
       renderLines();
       if (capturing) {
         if (micActive) startRecognition();
-        else stopRecognition();
+        else {
+          stopRecognition();
+          currentId = crypto.randomUUID();
+        }
       }
     },
     resetRoom() {
       if (closed) return;
       clearTimeout(fadeTimer);
       lines.clear();
+      localPreview = null;
       currentId = crypto.randomUUID();
       renderLines();
       if (capturing && micActive) {

@@ -17,6 +17,8 @@ import {
   getAttachment, publicAttachment, readAttachmentBytes, recognizeAttachment, uploadWindow,
 } from './chat-attachments.js';
 import {
+  CAPTION_LANGUAGES,
+  captionPreviewFragment,
   isFillerCaption,
   normalizeCaptionLanguages,
   refineCaption as defaultRefineCaption,
@@ -28,6 +30,7 @@ const GROUP_CAPACITY = 200;
 const TRACK_LIMIT = 6;
 const CLASS_TTL = 12 * 60 * 60 * 1000;
 const CHAT_LIMIT = 100;
+const CAPTION_PREVIEW_INTERVAL_MS = 1400;
 const reactions = new Set(['love', 'like', 'celebrate', 'clap', 'laugh', 'surprise', 'sad', 'think', 'disagree']);
 
 function randomBase64Url(byteLength) {
@@ -219,6 +222,7 @@ export class ClassroomHub {
   classroomSnapshot(member) {
     const { room, identity } = member;
     const { title, poll, wordCloud, pinnedAnnouncement, version, activityResult } = room.lesson;
+    const captionsRefinementEnabled = Boolean(typeof this.env.GEMINI_API_KEY === 'string' && this.env.GEMINI_API_KEY.trim());
     const snapshot = {
       type: 'classroom',
       title,
@@ -230,7 +234,8 @@ export class ClassroomHub {
       pinnedAnnouncement: pinnedAnnouncement ?? null,
       attachmentsEnabled: Boolean(this.env.CHAT_ATTACHMENTS),
       studentAttachments: Boolean(room.lesson.studentAttachments),
-      captionsRefinementEnabled: Boolean(typeof this.env.GEMINI_API_KEY === 'string' && this.env.GEMINI_API_KEY.trim()),
+      captionsRefinementEnabled,
+      captionPreviewEnabled: captionsRefinementEnabled,
     };
     if (wordCloud) {
       const { id, question, open, words, submissions } = wordCloud;
@@ -794,15 +799,61 @@ export class ClassroomHub {
     }
   }
 
+  async translateCaptionPreview(lesson, mediaRoom, meta, fragment, isCurrent, publish) {
+    const now = Date.now();
+    if (isFillerCaption(fragment) || typeof this.env.GEMINI_API_KEY !== 'string' || !this.env.GEMINI_API_KEY.trim() ||
+        lesson.captionInFlight || lesson.captionPreviewPending ||
+        now < (lesson.captionBackoffUntil ?? 0) || now < (lesson.captionPreviewBackoffUntil ?? 0) ||
+        now - (lesson.captionPreviewStartedAt ?? -Infinity) < CAPTION_PREVIEW_INTERVAL_MS) return;
+    const selected = new Set([...mediaRoom.members].map(member => member.captionLanguage));
+    const languages = CAPTION_LANGUAGES.filter(code => code !== 'zh' && selected.has(code));
+    if (!languages.length) return;
+    const newLanguage = languages.some(code => !meta.previewLanguages?.includes(code));
+    if (!newLanguage && meta.previewFragment && fragment.startsWith(meta.previewFragment) &&
+        fragment.length < meta.previewFragment.length + 8) return;
+
+    meta.previewFragment = fragment;
+    meta.previewLanguages = languages;
+    lesson.captionPreviewStartedAt = now;
+    lesson.captionPreviewPending = true;
+    try {
+      const result = await this.refineCaption(this.env, {
+        lessonTitle: lesson.title,
+        recentContext: lesson.recentCaptions.slice(-1).map(entry => entry.text),
+        rawText: fragment,
+        languages,
+        preferredModel: lesson.captionModel,
+        preview: true,
+      });
+      if (result?.rateLimited) lesson.captionPreviewBackoffUntil = Date.now() + 15000;
+      if (!result || result.fallback || meta.finalSent || !isCurrent() || !meta.interimText.startsWith(fragment)) return;
+      const translations = Object.fromEntries(languages.filter(code => result.texts?.[code])
+        .map(code => [code, result.texts[code]]));
+      if (!Object.keys(translations).length) return;
+      if (result.model) lesson.captionModel = result.model;
+      meta.previewTexts = { ...meta.previewTexts, ...translations };
+      publish();
+    } catch { /* Original captions and the final translation continue independently. */ }
+    finally { lesson.captionPreviewPending = false; }
+  }
+
   async handleCaption(member, data) {
     const { room, identity, mediaRoom } = member;
     const { lesson } = room;
-    if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以發送即時字幕。' });
     const kind = data.kind;
+    if (kind === 'language') {
+      if (data.language !== 'off' && !CAPTION_LANGUAGES.includes(data.language)) {
+        return jsonResponse(400, { error: '無效的字幕語言。' });
+      }
+      member.captionLanguage = data.language;
+      return jsonResponse(200, { ok: true });
+    }
+    if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以發送即時字幕。' });
     if (!['interim', 'final', 'clear'].includes(kind)) {
       return jsonResponse(400, { error: '無效的字幕操作。' });
     }
     if (kind === 'clear') {
+      mediaRoom.captionGeneration = (mediaRoom.captionGeneration ?? 0) + 1;
       this.broadcastCaption(mediaRoom, { type: 'caption', clear: true });
       return jsonResponse(200, { ok: true });
     }
@@ -820,32 +871,46 @@ export class ClassroomHub {
     lesson.captionInFlight ??= 0;
 
     const now = Date.now();
+    const generation = mediaRoom.captionGeneration ?? 0;
+    const epoch = member.mediaEpoch;
+    const isCurrent = () => !lesson.closing && this.members.get(member.token) === member &&
+      member.mediaEpoch === epoch && (mediaRoom.captionGeneration ?? 0) === generation;
     let meta = lesson.captionMeta.get(data.id);
     if (!meta) {
-      meta = { seq: ++lesson.captionSeq, startedAt: now, at: new Date(now).toISOString(), finalSent: false };
+      meta = { seq: ++lesson.captionSeq, startedAt: now, at: new Date(now).toISOString(), finalSent: false, mediaRoom, generation };
       lesson.captionMeta.set(data.id, meta);
       if (lesson.captionMeta.size > 60) {
         const oldestKey = lesson.captionMeta.keys().next().value;
         lesson.captionMeta.delete(oldestKey);
       }
     }
+    if (meta.mediaRoom !== mediaRoom || meta.generation !== generation || meta.finalSent) {
+      return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq });
+    }
 
     if (kind === 'interim') {
-      if (meta.finalSent) return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq });
-      this.broadcastCaption(mediaRoom, {
+      if (Number.isSafeInteger(data.update)) {
+        if (data.update <= (meta.interimUpdate ?? 0)) return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq });
+        meta.interimUpdate = data.update;
+      }
+      const fragment = captionPreviewFragment(text, meta.interimText);
+      meta.interimText = text;
+      const publish = () => this.broadcastCaption(mediaRoom, {
         type: 'caption',
         id: data.id,
         seq: meta.seq,
         revision: 0,
         speaker: identity.name,
         interim: true,
-        texts: { zh: text },
+        preview: Boolean(meta.previewTexts),
+        texts: { zh: meta.interimText, ...meta.previewTexts },
         at: meta.at,
       });
+      publish();
+      await this.translateCaptionPreview(lesson, mediaRoom, meta, fragment, isCurrent, publish);
       return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq });
     }
 
-    if (meta.finalSent) return jsonResponse(200, { ok: true, id: data.id, seq: meta.seq });
     meta.finalSent = true;
     const contextBefore = lesson.recentCaptions.slice(-2);
     const contextEntry = { id: data.id, text };
@@ -868,8 +933,9 @@ export class ClassroomHub {
       revision: 1,
       speaker: identity.name,
       interim: false,
+      preview: Boolean(meta.previewTexts),
       refined: false,
-      texts: initialTexts,
+      texts: { ...initialTexts, ...meta.previewTexts },
       at: meta.at,
     });
 
@@ -896,14 +962,14 @@ export class ClassroomHub {
       });
       if (result?.rateLimited) {
         lesson.captionBackoffUntil = Date.now() + 15000;
-        if (!lesson.closing) {
-          this.send(member, { type: 'caption-warning', message: 'Gemini 翻譯達到頻率上限（HTTP 429），暫時顯示中文原文。' });
+        if (isCurrent()) {
+          this.send(member, { type: 'caption-warning', message: 'Gemini 翻譯達到頻率上限（HTTP 429），暫時保留可用字幕。' });
         }
       } else if (!result || result.fallback || !result.texts) {
-        if (!lesson.closing && result?.errorStatus) {
+        if (isCurrent() && result?.errorStatus) {
           this.send(member, {
             type: 'caption-warning',
-            message: `Gemini 翻譯失敗（${result.errorStatus}${result.errorDetail ? '：' + result.errorDetail : ''}），目前顯示中文原文。`,
+            message: `Gemini 翻譯失敗（${result.errorStatus}${result.errorDetail ? '：' + result.errorDetail : ''}），暫時保留可用字幕。`,
           });
         }
       } else {
@@ -919,7 +985,7 @@ export class ClassroomHub {
             at: meta.at,
           });
         }
-        if (!lesson.closing) {
+        if (isCurrent()) {
           this.broadcastCaption(mediaRoom, {
             type: 'caption',
             id: data.id,
@@ -936,8 +1002,8 @@ export class ClassroomHub {
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'unknown-error';
       result = { fallback: true, errorStatus: 'exception', errorDetail: detail };
-      if (!lesson.closing) {
-        this.send(member, { type: 'caption-warning', message: `Gemini 翻譯例外（${detail}），目前顯示中文原文。` });
+      if (isCurrent()) {
+        this.send(member, { type: 'caption-warning', message: `Gemini 翻譯例外（${detail}），暫時保留可用字幕。` });
       }
     } finally {
       lesson.captionInFlight = Math.max(0, (lesson.captionInFlight ?? 1) - 1);
