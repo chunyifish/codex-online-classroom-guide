@@ -1,15 +1,37 @@
 const trackLimit = 6;
 
-async function waitForIce(pc) {
+function hasTurnServers(rtc) {
+  const servers = rtc?.iceServers ?? [];
+  return servers.some(server => {
+    const urls = Array.isArray(server?.urls) ? server.urls : server?.urls ? [server.urls] : [];
+    return urls.some(url => /^turns?:/i.test(String(url)));
+  });
+}
+
+function candidateType(candidate) {
+  if (!candidate) return '';
+  if (candidate.type) return candidate.type;
+  const match = String(candidate.candidate ?? '').match(/\btyp\s+(host|srflx|prflx|relay)\b/i);
+  return match ? match[1].toLowerCase() : '';
+}
+
+async function waitForIce(pc, hasTurn = false) {
   if (pc.iceGatheringState !== 'complete') {
     await new Promise(resolve => {
       let settleTimer;
+      let settleDelay = Infinity;
       const finish = () => {
         clearTimeout(timeout);
         clearTimeout(settleTimer);
         pc.removeEventListener('icegatheringstatechange', check);
         pc.removeEventListener('icecandidate', onCandidate);
         resolve();
+      };
+      const scheduleFinish = delay => {
+        if (delay >= settleDelay) return;
+        settleDelay = delay;
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(finish, delay);
       };
       const check = () => {
         if (pc.iceGatheringState === 'complete') finish();
@@ -19,10 +41,13 @@ async function waitForIce(pc) {
           finish();
           return;
         }
-        // Cloudflare Realtime SFU 為 ICE-Lite，取得首個候選位址後稍候 250ms 即足以完成連線。
-        if (!settleTimer) settleTimer = setTimeout(finish, 250);
+        const type = candidateType(event.candidate);
+        // 避免僅拿到內網 host 候選就在 250ms 截斷，保留跨網路／行動網路取得 srflx 與 TURN relay 的時間。
+        if (type === 'relay') scheduleFinish(150);
+        else if (type === 'srflx' || type === 'prflx') scheduleFinish(hasTurn ? 400 : 250);
+        else if (!hasTurn) scheduleFinish(900);
       };
-      const timeout = setTimeout(finish, 1200);
+      const timeout = setTimeout(finish, hasTurn ? 2200 : 1500);
       pc.addEventListener('icegatheringstatechange', check);
       pc.addEventListener('icecandidate', onCandidate);
       check();
@@ -31,17 +56,18 @@ async function waitForIce(pc) {
   return pc.localDescription.toJSON();
 }
 
-async function localOffer(pc) {
+async function localOffer(pc, hasTurn = false) {
   await pc.setLocalDescription(await pc.createOffer());
-  return waitForIce(pc);
+  return waitForIce(pc, hasTurn);
 }
 
-async function localAnswer(pc) {
+async function localAnswer(pc, hasTurn = false) {
   await pc.setLocalDescription(await pc.createAnswer());
-  return waitForIce(pc);
+  return waitForIce(pc, hasTurn);
 }
 
 export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson = false, onMaterialChange }) {
+  const turnEnabled = hasTurnServers(rtc);
   let roster = { host: null, active: [], participants: [] };
   let pinned = '';
   let closed = false;
@@ -58,17 +84,26 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
   let automaticLimit = true;
   let timer;
   let shareTimer;
+  let upstreamRetryTimer;
+  let upstreamDisconnectTimer;
+  let upstreamRetryCount = 0;
+  let subscribeRetryTimer;
+  let downstreamDisconnectTimer;
+  let subscribeRetryCount = 0;
+  let forceRepublish = false;
   let deviceUpdates = Promise.resolve();
   let mediaState;
   let lastMic;
   let desiredDevices;
   let publishFailed = false;
   const peers = new Set();
+  const audioElements = new Map();
   const receiveGrid = view['group-videos'];
   const receiveAudio = view['group-audio'];
   const sharedAudio = document.createElement('audio');
   sharedAudio.id = 'share-audio';
   sharedAudio.autoplay = true;
+  sharedAudio.playsInline = true;
   receiveAudio.after(sharedAudio);
   const lessonTiles = new Map();
   let remoteShareTile = null;
@@ -254,17 +289,47 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
   }
 
   async function publishUpstream(pc, audioTransceiver, videoTransceiver) {
-    const offer = await localOffer(pc);
+    const offer = await localOffer(pc, turnEnabled);
     if (closed) return;
+    const mids = {};
+    if (audioTransceiver) mids.audio = audioTransceiver.mid ?? '0';
+    if (videoTransceiver) mids.video = videoTransceiver.mid ?? (audioTransceiver ? '1' : '0');
     const result = await request('/media', {
       kind: 'publish',
       offer,
-      mids: {
-        audio: audioTransceiver.mid ?? '0',
-        video: videoTransceiver.mid ?? '1',
-      },
+      mids,
     });
     if (!closed) await pc.setRemoteDescription(result.answer);
+  }
+
+  function scheduleUpstreamReconnect(reason) {
+    if (closed) return;
+    clearTimeout(upstreamDisconnectTimer);
+    upstreamDisconnectTimer = undefined;
+    if (upstream) {
+      closePeer(upstream.pc);
+      upstream = undefined;
+    }
+    publishFailed = true;
+    if (desiredDevices && upstreamRetryCount < 3) {
+      const delay = 1000 * (2 ** upstreamRetryCount);
+      upstreamRetryCount++;
+      detail(reason);
+      clearTimeout(upstreamRetryTimer);
+      upstreamRetryTimer = setTimeout(() => {
+        if (closed || !desiredDevices) return;
+        forceRepublish = true;
+        devices(...desiredDevices).catch(error => {
+          if (!closed) {
+            view['retry-media'].hidden = false;
+            detail(error.message || '發送影音失敗。請按「重試影音」。');
+          }
+        });
+      }, delay);
+    } else {
+      view['retry-media'].hidden = false;
+      detail('發送影音失敗。請按「重試影音」或重新開啟麥克風。');
+    }
   }
 
   async function publishShareTracks(shareTrack, audioTrack) {
@@ -283,7 +348,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     const shareTransceiver = pc.addTransceiver(shareTrack, { direction: 'sendonly' });
     const audioTransceiver = audioTrack ? pc.addTransceiver(audioTrack, { direction: 'sendonly' }) : null;
     try {
-      const offer = await localOffer(pc);
+      const offer = await localOffer(pc, turnEnabled);
       if (closed) {
         closePeer(pc);
         return;
@@ -324,38 +389,89 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     const hasMic = Boolean(mic);
     const hasCamera = Boolean(cameraTrack);
     const hasShare = Boolean(shareTrack);
-    if (!upstream && (hasMic || hasCamera)) {
-      const pc = createPeer();
-      const audioTransceiver = pc.addTransceiver('audio', { direction: 'sendonly' });
-      const videoTransceiver = pc.addTransceiver('video', { direction: 'sendonly' });
-      const audioSender = audioTransceiver.sender;
-      const videoSender = videoTransceiver.sender;
-      try {
-        await Promise.all([audioSender.replaceTrack(mic), videoSender.replaceTrack(cameraTrack)]);
-        await publishUpstream(pc, audioTransceiver, videoTransceiver);
-        if (closed) {
-          closePeer(pc);
-          return;
-        }
-        upstream = { pc, audioSender, videoSender };
-        pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'failed' && upstream?.pc === pc) {
-            closePeer(pc);
-            upstream = undefined;
-            publishFailed = true;
-            view['retry-media'].hidden = false;
-            detail('發送影音失敗。請重新開啟麥克風或相機。');
-          }
-        };
-      } catch (error) {
-        closePeer(pc);
-        throw error;
+    const republish = forceRepublish;
+    forceRepublish = false;
+    if (!hasMic && !hasCamera) {
+      clearTimeout(upstreamRetryTimer);
+      clearTimeout(upstreamDisconnectTimer);
+      upstreamRetryTimer = undefined;
+      upstreamDisconnectTimer = undefined;
+      upstreamRetryCount = 0;
+      if (upstream) {
+        closePeer(upstream.pc);
+        upstream = undefined;
+        await request('/media', { kind: 'unpublish' }).catch(() => {});
       }
-    } else if (upstream) {
-      await Promise.all([
-        upstream.audioSender.replaceTrack(mic),
-        upstream.videoSender.replaceTrack(cameraTrack),
-      ]);
+    } else {
+      const needsPublish = !upstream || republish ||
+        (hasMic && !upstream.hasAudioTrack) || (hasCamera && !upstream.hasVideoTrack);
+      if (needsPublish) {
+        clearTimeout(upstreamRetryTimer);
+        clearTimeout(upstreamDisconnectTimer);
+        upstreamRetryTimer = undefined;
+        upstreamDisconnectTimer = undefined;
+        const oldUpstream = upstream;
+        const pc = createPeer();
+        // 僅對實際開啟的軌道建立 sendonly transceiver，確保 SDP 含有效 a=ssrc 供 Cloudflare SFU 註冊。
+        const audioTransceiver = hasMic ? pc.addTransceiver(mic, { direction: 'sendonly' }) : null;
+        const videoTransceiver = hasCamera ? pc.addTransceiver(cameraTrack, { direction: 'sendonly' }) : null;
+        const audioSender = audioTransceiver?.sender ?? null;
+        const videoSender = videoTransceiver?.sender ?? null;
+        try {
+          await publishUpstream(pc, audioTransceiver, videoTransceiver);
+          if (closed) {
+            closePeer(pc);
+            return;
+          }
+          const entry = {
+            pc, audioSender, videoSender,
+            hasAudioTrack: hasMic, hasVideoTrack: hasCamera,
+          };
+          upstream = entry;
+          if (oldUpstream?.pc && oldUpstream.pc !== pc) closePeer(oldUpstream.pc);
+          const handleUpstreamState = () => {
+            if (closed || upstream !== entry) return;
+            const state = pc.connectionState;
+            const iceState = pc.iceConnectionState;
+            if (state === 'connected' || iceState === 'connected' || iceState === 'completed') {
+              clearTimeout(upstreamDisconnectTimer);
+              upstreamDisconnectTimer = undefined;
+              upstreamRetryCount = 0;
+              if (publishFailed) {
+                publishFailed = false;
+                view['retry-media'].hidden = wanted === subscribed;
+              }
+              return;
+            }
+            if (state === 'disconnected' || iceState === 'disconnected') {
+              if (!upstreamDisconnectTimer) {
+                detail('發送影音連線波動，正在等待恢復…');
+                upstreamDisconnectTimer = setTimeout(() => {
+                  upstreamDisconnectTimer = undefined;
+                  if (closed || upstream !== entry) return;
+                  if (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected') {
+                    scheduleUpstreamReconnect('發送影音中斷，正在自動重連…');
+                  }
+                }, 4000);
+              }
+              return;
+            }
+            if (state === 'failed' || iceState === 'failed') {
+              scheduleUpstreamReconnect('發送影音失敗，正在自動重連…');
+            }
+          };
+          pc.onconnectionstatechange = handleUpstreamState;
+          pc.oniceconnectionstatechange = handleUpstreamState;
+        } catch (error) {
+          closePeer(pc);
+          throw error;
+        }
+      } else {
+        const updates = [];
+        if (upstream.audioSender) updates.push(upstream.audioSender.replaceTrack(mic));
+        if (upstream.videoSender) updates.push(upstream.videoSender.replaceTrack(cameraTrack));
+        await Promise.all(updates);
+      }
     }
     await publishShareTracks(shareTrack, shareAudio);
     if (closed) return;
@@ -376,18 +492,23 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     const videoLimit = Number(view['receive-limit'].value) || trackLimit;
     const audioLimit = roster.participants.length > 30 ? 3 : trackLimit;
     const byId = new Map(roster.participants.map(person => [person.id, person]));
-    const take = (kind, limit, preferred, fallback = others) => [...new Set([...preferred, ...fallback])]
-      .filter(peer => peer !== id && byId.get(peer)?.[kind] && byId.get(peer)?.published !== false)
+    const take = (kind, pubField, limit, preferred, fallback = others) => [...new Set([...preferred, ...fallback])]
+      .filter(peer => {
+        const person = byId.get(peer);
+        return peer !== id && person?.[kind] && person?.published !== false && person?.[pubField] !== false;
+      })
       .slice(0, limit)
       .sort();
     const presenter = lesson ? lessonPresenter() : sharing.find(peer => peer !== id);
     const cameraScope = [...roster.active, ...others].filter(peer => !visiblePeers || visiblePeers.has(peer));
     const videoPriority = [presenter, roster.host, pinned, ...sharing]
       .filter(peer => peer && (!visiblePeers || visiblePeers.has(peer) || peer === presenter || peer === roster.host));
-    return {
-      audio: take('mic', audioLimit, [...priority, ...roster.active]),
-      video: take('camera', videoLimit, videoPriority, cameraScope),
-    };
+    const audio = take('mic', 'audioPublished', audioLimit, [...priority, ...roster.active]);
+    const video = take('camera', 'videoPublished', videoLimit, videoPriority, cameraScope);
+    const versions = Object.fromEntries(
+      [...new Set([...audio, ...video])].sort().map(peer => [peer, byId.get(peer)?.pub ?? 0]),
+    );
+    return { audio, video, versions };
   }
 
   function selectShareTarget() {
@@ -481,6 +602,27 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     renderInteractions();
   }
 
+  function attemptAudioPlay(audio) {
+    audio.play().catch(() => {
+      if (closed) return;
+      view['play-audio'].hidden = false;
+      detail('瀏覽器暫停了聲音播放，請按「播放會議聲音」。');
+    });
+  }
+
+  async function unlockAudioElements() {
+    const audio = [...audioElements.values()].map(item => item.element);
+    if (sharedAudio.srcObject) audio.push(sharedAudio);
+    if (!audio.length) {
+      view['play-audio'].hidden = true;
+      return true;
+    }
+    const result = await Promise.allSettled(audio.map(element => element.play()));
+    const ok = result.every(item => item.status === 'fulfilled');
+    if (ok && !closed) view['play-audio'].hidden = true;
+    return ok;
+  }
+
   function renderTracks(streams) {
     if (lesson) {
       receivedStreams = streams;
@@ -488,7 +630,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     } else {
       receiveGrid.replaceChildren();
     }
-    receiveAudio.replaceChildren();
+    const activeAudioPeers = new Set();
     const preferred = [...new Set([pinned, roster.host, ...roster.active, ...streams.keys()])];
     for (const peer of preferred) {
       const tracks = streams.get(peer);
@@ -509,12 +651,54 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
         receiveGrid.append(tile);
       }
       if (tracks.audio) {
-        const audio = document.createElement('audio');
-        audio.autoplay = true;
-        audio.srcObject = new MediaStream([tracks.audio]);
-        receiveAudio.append(audio);
-        audio.play().catch(() => { if (!closed) view['play-audio'].hidden = false; });
+        activeAudioPeers.add(peer);
+        let item = audioElements.get(peer);
+        if (!item) {
+          const audio = document.createElement('audio');
+          audio.autoplay = true;
+          audio.playsInline = true;
+          audio.dataset.peer = peer;
+          audio.srcObject = new MediaStream([tracks.audio]);
+          receiveAudio.append(audio);
+          item = { element: audio, track: tracks.audio };
+          audioElements.set(peer, item);
+          attemptAudioPlay(audio);
+        } else if (item.track !== tracks.audio) {
+          item.element.srcObject = new MediaStream([tracks.audio]);
+          item.track = tracks.audio;
+          attemptAudioPlay(item.element);
+        } else if (item.element.paused) {
+          attemptAudioPlay(item.element);
+        }
       }
+    }
+    for (const [peer, item] of audioElements) {
+      if (!activeAudioPeers.has(peer)) {
+        item.element.srcObject = null;
+        item.element.remove();
+        audioElements.delete(peer);
+      }
+    }
+    if (!audioElements.size && !sharedAudio.srcObject) view['play-audio'].hidden = true;
+  }
+
+  function scheduleSubscribeReconnect(reason, delayOverride) {
+    if (closed) return;
+    clearTimeout(downstreamDisconnectTimer);
+    downstreamDisconnectTimer = undefined;
+    clearTimeout(subscribeRetryTimer);
+    if (subscribeRetryCount < 3) {
+      const delay = delayOverride ?? (800 * (2 ** subscribeRetryCount));
+      subscribeRetryCount++;
+      subscribed = '';
+      detail(reason);
+      subscribeRetryTimer = setTimeout(() => {
+        if (!closed) schedule();
+      }, delay);
+    } else {
+      subscribed = '';
+      detail('接收影音失敗。請按「重試影音」。');
+      view['retry-media'].hidden = false;
     }
   }
 
@@ -524,10 +708,12 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     const target = wanted;
     const { audio, video } = JSON.parse(target);
     let pc;
+    let partial = false;
     try {
       if (audio.length || video.length) {
         const sub = await request('/media', { kind: 'subscribe', audio, video });
         if (closed) return;
+        partial = Boolean(sub.partial);
         if (!sub.empty && sub.offer) {
           pc = createPeer();
           const streams = new Map();
@@ -539,46 +725,74 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
             const current = streams.get(peer) ?? {};
             current[mapped?.kind ?? track.kind] = track;
             streams.set(peer, current);
-            if (downstream === pc && pc.connectionState === 'connected') renderTracks(streams);
+            if (downstream === pc) renderTracks(streams);
           };
-          pc.onconnectionstatechange = () => {
+          const handleDownstreamState = () => {
             if (closed || downstream !== pc) return;
-            if (pc.connectionState === 'connected') {
+            const state = pc.connectionState;
+            const iceState = pc.iceConnectionState;
+            if (state === 'connected' || iceState === 'connected' || iceState === 'completed') {
+              clearTimeout(downstreamDisconnectTimer);
+              downstreamDisconnectTimer = undefined;
+              if (!partial) subscribeRetryCount = 0;
               renderTracks(streams);
               detail('已連上雲端多人影音伺服器。');
-            } else if (pc.connectionState === 'failed') {
-              subscribed = '';
-              detail('接收影音失敗。請按「重試影音」。');
-              view['retry-media'].hidden = false;
+            } else if (state === 'disconnected' || iceState === 'disconnected') {
+              if (!downstreamDisconnectTimer) {
+                detail('接收影音連線波動，正在等待恢復…');
+                downstreamDisconnectTimer = setTimeout(() => {
+                  downstreamDisconnectTimer = undefined;
+                  if (closed || downstream !== pc) return;
+                  if (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected') {
+                    closePeer(pc);
+                    downstream = undefined;
+                    scheduleSubscribeReconnect('接收影音中斷，正在自動重連…');
+                  }
+                }, 4000);
+              }
+            } else if (state === 'failed' || iceState === 'failed') {
+              closePeer(pc);
+              downstream = undefined;
+              scheduleSubscribeReconnect('接收影音失敗，正在自動重連…');
             }
           };
+          pc.onconnectionstatechange = handleDownstreamState;
+          pc.oniceconnectionstatechange = handleDownstreamState;
           await pc.setRemoteDescription(sub.offer);
-          const answer = await localAnswer(pc);
+          const answer = await localAnswer(pc, turnEnabled);
           if (closed) return;
           await request('/media', { kind: 'subscribe-answer', sessionId: sub.sessionId, answer });
           if (closed) return;
+          closePeer(downstream);
+          downstream = pc;
+          subscribed = target;
+          view['retry-media'].hidden = !publishFailed;
+          if (streams.size) renderTracks(streams);
+          detail('已加入多人房間，正在接收影音。');
+          if (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+            handleDownstreamState();
+          }
+          if (partial) scheduleSubscribeReconnect('部分參與者影音尚未就緒，正在自動補連…', 1200);
+          return;
         }
       } else if (downstream) {
         await request('/media', { kind: 'unsubscribe' });
         if (closed) return;
       }
+      clearTimeout(downstreamDisconnectTimer);
+      clearTimeout(subscribeRetryTimer);
+      downstreamDisconnectTimer = undefined;
+      subscribeRetryTimer = undefined;
+      subscribeRetryCount = 0;
       closePeer(downstream);
-      downstream = pc;
+      downstream = undefined;
       subscribed = target;
       view['retry-media'].hidden = !publishFailed;
-      if (!pc) {
-        renderTracks(new Map());
-        detail(lesson ? '已進入課堂。' : '已加入多人房間，等待其他參與者開啟影音。');
-      } else {
-        detail('已加入多人房間，正在接收影音。');
-        if (pc.connectionState === 'connected') pc.onconnectionstatechange();
-      }
+      renderTracks(new Map());
+      detail(lesson ? '已進入課堂。' : '已加入多人房間，等待其他參與者開啟影音。');
     } catch {
       closePeer(pc);
-      if (!closed) {
-        detail('接收影音失敗。請按「重試影音」。');
-        view['retry-media'].hidden = false;
-      }
+      scheduleSubscribeReconnect('接收影音失敗，正在自動重連…');
     } finally {
       pending = false;
       if (!closed && target !== wanted) schedule();
@@ -632,7 +846,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
             }
           };
           await pc.setRemoteDescription(sub.offer);
-          const answer = await localAnswer(pc);
+          const answer = await localAnswer(pc, turnEnabled);
           if (closed) return;
           await request('/media', { kind: 'subscribe-share-answer', sessionId: sub.sessionId, answer });
           if (closed || wantedShare !== target) {
@@ -724,6 +938,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
   };
   function devices(mic, video, sharing, splitTracks) {
     desiredDevices = [mic, video, sharing, splitTracks];
+    if (!view['play-audio'].hidden) void unlockAudioElements();
     const next = deviceUpdates.catch(() => {}).then(() => updateDevices(mic, video, sharing, splitTracks));
     deviceUpdates = next;
     return next.then(() => {
@@ -739,17 +954,19 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     });
   }
   view['retry-media'].onclick = () => {
+    upstreamRetryCount = 0;
+    subscribeRetryCount = 0;
+    clearTimeout(upstreamRetryTimer);
+    clearTimeout(subscribeRetryTimer);
     subscribed = '';
     subscribedShare = '';
     schedule();
-    if (publishFailed && desiredDevices) devices(...desiredDevices).catch(error => detail(error.message));
+    if (desiredDevices && (publishFailed || desiredDevices[0] || desiredDevices[1])) {
+      forceRepublish = true;
+      devices(...desiredDevices).catch(error => detail(error.message));
+    }
   };
-  view['play-audio'].onclick = async () => {
-    const audio = [...receiveAudio.children];
-    if (sharedAudio.srcObject) audio.push(sharedAudio);
-    const result = await Promise.allSettled(audio.map(element => element.play()));
-    if (result.every(item => item.status === 'fulfilled')) view['play-audio'].hidden = true;
-  };
+  view['play-audio'].onclick = () => void unlockAudioElements();
 
   if (lesson) {
     layoutObserver = new ResizeObserver(refreshGallery);
@@ -782,6 +999,10 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
       closed = true;
       clearTimeout(timer);
       clearTimeout(shareTimer);
+      clearTimeout(upstreamRetryTimer);
+      clearTimeout(upstreamDisconnectTimer);
+      clearTimeout(subscribeRetryTimer);
+      clearTimeout(downstreamDisconnectTimer);
       for (const pc of peers) closePeer(pc);
       if (lesson) {
         layoutObserver.disconnect();
@@ -808,6 +1029,11 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
           remoteShareTile = null;
         }
       } else receiveGrid.replaceChildren();
+      for (const item of audioElements.values()) {
+        item.element.srcObject = null;
+        item.element.remove();
+      }
+      audioElements.clear();
       receiveAudio.replaceChildren();
       playSharedAudio(null);
       sharedAudio.remove();

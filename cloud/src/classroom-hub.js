@@ -87,7 +87,8 @@ export class ClassroomHub {
       host: room.host,
       active: room.active,
       participants: [...room.members].map(({
-        id, mediaId, name, mic, camera, sharing, identity, handRaisedAt, sfuPublish, sfuSharePublish, sfuShareVersion,
+        id, mediaId, name, mic, camera, sharing, identity, handRaisedAt,
+        sfuPublish, sfuPublishVersion, sfuSharePublish, sfuShareVersion,
       }) => ({
         id: mediaId ?? id,
         name,
@@ -95,6 +96,9 @@ export class ClassroomHub {
         camera,
         sharing,
         published: Boolean(sfuPublish?.sessionId),
+        pub: sfuPublishVersion ?? 0,
+        audioPublished: Boolean(sfuPublish?.audioTrack),
+        videoPublished: Boolean(sfuPublish?.videoTrack),
         sharePublished: Boolean(sfuSharePublish?.sessionId),
         sharePub: sfuShareVersion ?? 0,
         ...(identity && { handRaisedAt: handRaisedAt ?? null }),
@@ -1335,32 +1339,64 @@ export class ClassroomHub {
         return jsonResponse(502, { error: '暫時無法訂閱共享畫面。' });
       }
     }
+    if (path === '/media' && data.kind === 'unpublish') {
+      const oldPub = member.sfuPublish;
+      member.sfuPublish = null;
+      if (oldPub?.sessionId) {
+        const mids = [oldPub.audioMid, oldPub.videoMid].filter(Boolean);
+        this.rt.closeRealtimeTracks(this.env, oldPub.sessionId, mids, true).catch(() => {});
+      }
+      this.publishRoster(room);
+      return jsonResponse(200, { ok: true });
+    }
     if (path === '/media' && data.kind === 'publish') {
       if (data.offer?.type !== 'offer' || typeof data.offer.sdp !== 'string') {
         return jsonResponse(400, { error: '無效的多人影音發布請求。' });
       }
-      const audioMid = typeof data.mids?.audio === 'string' && data.mids.audio ? data.mids.audio : '0';
-      const videoMid = typeof data.mids?.video === 'string' && data.mids.video ? data.mids.video : '1';
-      const audioTrack = `${id}-audio`;
-      const videoTrack = `${id}-video`;
+      const hasMids = data.mids !== undefined;
+      if (hasMids && (!data.mids || typeof data.mids !== 'object')) {
+        return jsonResponse(400, { error: '無效的多人影音軌道設定。' });
+      }
+      const audioMid = hasMids
+        ? (typeof data.mids.audio === 'string' && data.mids.audio ? data.mids.audio : null)
+        : '0';
+      const videoMid = hasMids
+        ? (typeof data.mids.video === 'string' && data.mids.video ? data.mids.video : null)
+        : '1';
+      if ((!audioMid && !videoMid) || (audioMid && videoMid && audioMid === videoMid)) {
+        return jsonResponse(400, { error: '無效的多人影音軌道設定。' });
+      }
+      const audioTrack = audioMid ? `${id}-audio` : null;
+      const videoTrack = videoMid ? `${id}-video` : null;
+      let sessionId;
       try {
-        const oldPub = member.sfuPublish;
-        const sessionId = await this.rt.createRealtimeSession(this.env);
-        const result = await this.rt.publishRealtimeTracks(this.env, sessionId, data.offer, [
-          { location: 'local', mid: audioMid, trackName: audioTrack },
-          { location: 'local', mid: videoMid, trackName: videoTrack },
-        ]);
+        sessionId = await this.rt.createRealtimeSession(this.env);
+        const tracks = [];
+        if (audioMid) tracks.push({ location: 'local', mid: audioMid, trackName: audioTrack });
+        if (videoMid) tracks.push({ location: 'local', mid: videoMid, trackName: videoTrack });
+        const result = await this.rt.publishRealtimeTracks(this.env, sessionId, data.offer, tracks);
+        const trackErr = (result.tracks ?? []).find(track => track.errorCode);
+        if (trackErr) {
+          throw new Error(`Cloudflare Realtime publish error: ${trackErr.errorCode} ${trackErr.errorDescription ?? ''}`);
+        }
         if (!current()) {
-          this.rt.closeRealtimeTracks(this.env, sessionId, [audioMid, videoMid], true).catch(() => {});
+          this.rt.closeRealtimeTracks(this.env, sessionId, [audioMid, videoMid].filter(Boolean), true).catch(() => {});
           return jsonResponse(409, { error: '參與者已離開房間。' });
         }
+        const oldPub = member.sfuPublish;
         if (oldPub?.sessionId && oldPub.sessionId !== sessionId) {
-          this.rt.closeRealtimeTracks(this.env, oldPub.sessionId, [oldPub.audioMid, oldPub.videoMid], true).catch(() => {});
+          const oldMids = [oldPub.audioMid, oldPub.videoMid].filter(Boolean);
+          this.rt.closeRealtimeTracks(this.env, oldPub.sessionId, oldMids, true).catch(() => {});
         }
         member.sfuPublish = { sessionId, audioTrack, videoTrack, audioMid, videoMid };
+        member.sfuPublishVersion = (member.sfuPublishVersion ?? 0) + 1;
         this.publishRoster(room);
-        return jsonResponse(200, { answer: result.sessionDescription, sessionId });
-      } catch {
+        return jsonResponse(200, { answer: result.sessionDescription, sessionId, pub: member.sfuPublishVersion });
+      } catch (error) {
+        if (sessionId) {
+          this.rt.closeRealtimeTracks(this.env, sessionId, [audioMid, videoMid].filter(Boolean), true).catch(() => {});
+        }
+        console.error('publish failed:', error?.message ?? error);
         return jsonResponse(502, { error: '暫時無法接通 Cloudflare Realtime 影音伺服器。' });
       }
     }
@@ -1379,11 +1415,13 @@ export class ClassroomHub {
       const metaByTrackName = new Map();
       for (const peerId of audioPeers) {
         const pub = peerById.get(peerId).sfuPublish;
+        if (!pub.audioTrack) continue;
         remoteTracks.push({ location: 'remote', sessionId: pub.sessionId, trackName: pub.audioTrack });
         metaByTrackName.set(pub.audioTrack, { peer: peerId, kind: 'audio' });
       }
       for (const peerId of videoPeers) {
         const pub = peerById.get(peerId).sfuPublish;
+        if (!pub.videoTrack) continue;
         remoteTracks.push({ location: 'remote', sessionId: pub.sessionId, trackName: pub.videoTrack });
         metaByTrackName.set(pub.videoTrack, { peer: peerId, kind: 'video' });
       }
@@ -1396,18 +1434,29 @@ export class ClassroomHub {
         const result = await this.rt.subscribeRealtimeTracks(this.env, sessionId, remoteTracks);
         if (!current()) return jsonResponse(409, { error: '參與者已離開房間。' });
         const trackMap = {};
+        let failedTracks = 0;
         for (const track of result.tracks ?? []) {
+          if (track.errorCode) {
+            failedTracks++;
+            console.error('subscribe track error:', track.trackName, track.errorCode, track.errorDescription ?? '');
+            continue;
+          }
           const meta = metaByTrackName.get(track.trackName);
           if (meta && track.mid != null) trackMap[String(track.mid)] = meta;
+        }
+        if (!Object.keys(trackMap).length && failedTracks > 0) {
+          return jsonResponse(502, { error: '暫時無法訂閱 Cloudflare Realtime 影音。' });
         }
         member.sfuSubscribe = { sessionId };
         return jsonResponse(200, {
           sessionId,
           offer: result.sessionDescription,
           trackMap,
+          partial: failedTracks > 0,
           requiresImmediateRenegotiation: Boolean(result.requiresImmediateRenegotiation),
         });
-      } catch {
+      } catch (error) {
+        console.error('subscribe failed:', error?.message ?? error);
         return jsonResponse(502, { error: '暫時無法訂閱 Cloudflare Realtime 影音。' });
       }
     }

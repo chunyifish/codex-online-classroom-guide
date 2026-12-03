@@ -1,7 +1,17 @@
 # PROGRESS
 
 - **更新日期**：2026-12-03
-- **最新正式版本**：字幕加速已發布至 Cloudflare，Version ID `7f5ea51a-aff6-444f-bad0-bc8f4618f97e`，正式流量 100%。
+- **最新正式版本**：跨網路單向無聲修復已發布至 Cloudflare，Version ID `e3c18fa6-75a3-4aac-86d9-0b56d15d432f`，正式流量 100%。
+
+## 2026-12-03 修復跨地點／手機單向無聲
+
+- 針對跨地點電腦與 Android 手機測試出現的單向無聲（先開相機再補開麥克風缺音軌 `a=ssrc`、行動網路／NAT 250 毫秒提早截斷 TURN 候選、主通道缺版本號與斷線自動重連、`<audio>` 反覆重建觸發手機自動播放阻擋），修正 `cloud/src/classroom-hub.js` 與 `cloud/public/group.js`：
+  - 主影音改為只向 Cloudflare Realtime SFU 發布實際已開啟的軌道；若先開相機再補開麥克風（或反之），自動重新發布雙軌並遞增 `pub` 版本號，全關時呼叫 `unpublish` 釋放 session；後端檢查 `publish` 與 `subscribe` 回傳的軌道 `errorCode`，部分軌道未就緒時回傳 `partial: true` 觸發補連。
+  - `waitForIce` 改為依候選類型收斂，有設定 TURN 時不再於僅取得內網 `host` 候選後 250 毫秒截斷，保留時間取得 `srflx`／`relay` 候選（拿到 `relay` 後 150 毫秒收斂，上限 2200 毫秒）。
+  - 發送端與接收端均監聽 `connectionState` 與 `iceConnectionState`，`disconnected` 逾 4 秒或 `failed` 時自動退避重連；`<audio>` 元素改為依參與者復用不於切換空窗重建，並於使用者操作手勢時自動解鎖播放。
+- **已驗證（自動化測試與模擬驗證）**：`npm --prefix cloud test` 通過 **20/20**（新增單軌重發／`pub` 版本遞增／`unpublish` 與 SFU `errorCode`／`partial` 攔截 2 項測試）；本機前端行為腳本通過 TURN 延遲收斂、先開相機再開麥重發、`pub` 變動重訂、`<audio>` 復用與手勢解鎖、以及 `failed` 單次退避自動重連。
+- **已驗證（正式站上線與實體跨地點複測）**：空堂預演並即時切版，保留課堂 Durable Object、私有 R2、品牌變數與 6 組機密綁定；核對 `/`、`/t`、`/h`、`/s` 轉址 `302`、師生與紀錄入口 HTTP `200`、未授權紀錄查詢 `403` 及 `/group.js` 雜湊相符。使用者隨後以電腦與跨地點 Android 系統瀏覽器實機複測正式站雙向語音，回報完全正常並指示同步至 GitHub。
+- **仍待驗收**：多人跨網路試教（含分組討論、PowerPoint 教材原音、日／越／泰字幕延遲量測、教材播放中填答、R2 附件與 MP4／TXT／SRT 匯出）仍依 `TODO.md` 逐項驗收。
 
 ## 2026-12-03 即時字幕縮短等待
 

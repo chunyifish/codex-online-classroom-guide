@@ -1285,3 +1285,171 @@ test('Cloudflare SFU 獨立轉送教材畫面及音訊，教師關麥時仍可�
   assert.equal(rt.closed.some(item => item.sessionId === pubCam.json.sessionId), false);
   assert.equal((await subscribeShare()).json.empty, true);
 });
+
+test('先開相機再開麥克風可重新發布有效音軌、遞增 pub 版本號並支援 unpublish 清理', async t => {
+  const { call, rt } = createHarness();
+  const teacher = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '張老師', title: '單軌重發測試',
+  })).json;
+  t.after(() => call('/ntputec/class-end', 'POST', { token: teacher.token }));
+  const teacherId = teacher.classroom.breakout.mediaId;
+  const student = (await call('/ntputec/enter', 'POST', {
+    room: teacher.room, name: '學生乙',
+  })).json;
+
+  // 清空初始事件
+  await call('/ntputec/events', 'POST', { token: student.token });
+
+  // 無效 mids 應被拒絕
+  const invalidEmpty = await call('/ntputec/media', 'POST', {
+    token: teacher.token, mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    kind: 'publish', offer: { type: 'offer', sdp: 'v=0\r\n' }, mids: {},
+  });
+  assert.equal(invalidEmpty.status, 400);
+  const invalidDup = await call('/ntputec/media', 'POST', {
+    token: teacher.token, mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    kind: 'publish', offer: { type: 'offer', sdp: 'v=0\r\n' }, mids: { audio: '0', video: '0' },
+  });
+  assert.equal(invalidDup.status, 400);
+
+  // 1. 教師先只開相機（不送空 audio mid）
+  const pubVideoOnly = await call('/ntputec/media', 'POST', {
+    token: teacher.token, mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    kind: 'publish', offer: { type: 'offer', sdp: 'v=0\r\nm=video 9\r\n' }, mids: { video: '0' },
+  });
+  assert.equal(pubVideoOnly.status, 200);
+  assert.equal(pubVideoOnly.json.pub, 1);
+  assert.deepEqual(rt.publications.find(p => p.sessionId === pubVideoOnly.json.sessionId).tracks, [
+    { location: 'local', mid: '0', trackName: `${teacherId}-video` },
+  ]);
+
+  await call('/ntputec/media-state', 'POST', {
+    token: teacher.token, mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    mic: false, camera: true, sharing: false,
+  });
+  const roster1 = (await call('/ntputec/events', 'POST', { token: student.token })).json.events
+    .findLast(e => e.type === 'roster');
+  const p1 = roster1.participants.find(p => p.id === teacherId);
+  assert.equal(p1.published, true);
+  assert.equal(p1.pub, 1);
+  assert.equal(p1.audioPublished, false);
+  assert.equal(p1.videoPublished, true);
+
+  // 學生即使同時請求 audio 與 video，後端只向 SFU 訂閱實際已發布的 video 軌道
+  const sub1 = await call('/ntputec/media', 'POST', {
+    token: student.token, mediaEpoch: student.classroom.breakout.mediaEpoch,
+    kind: 'subscribe', audio: [teacherId], video: [teacherId],
+  });
+  assert.equal(sub1.status, 200);
+  assert.deepEqual(
+    rt.subscriptions.find(s => s.sessionId === sub1.json.sessionId).tracks.map(track => track.trackName),
+    [`${teacherId}-video`],
+  );
+
+  // 2. 教師補開麥克風並重新發布雙軌，舊 session 自動關閉、pub 版本號遞增
+  const pubBoth = await call('/ntputec/media', 'POST', {
+    token: teacher.token, mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    kind: 'publish', offer: { type: 'offer', sdp: 'v=0\r\nm=audio 9\r\nm=video 9\r\n' }, mids: { audio: '0', video: '1' },
+  });
+  assert.equal(pubBoth.status, 200);
+  assert.equal(pubBoth.json.pub, 2);
+  assert.deepEqual(rt.closed.find(item => item.sessionId === pubVideoOnly.json.sessionId).mids, ['0']);
+
+  await call('/ntputec/media-state', 'POST', {
+    token: teacher.token, mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    mic: true, camera: true, sharing: false,
+  });
+  const roster2 = (await call('/ntputec/events', 'POST', { token: student.token })).json.events
+    .findLast(e => e.type === 'roster');
+  const p2 = roster2.participants.find(p => p.id === teacherId);
+  assert.equal(p2.pub, 2);
+  assert.equal(p2.audioPublished, true);
+  assert.equal(p2.videoPublished, true);
+
+  const sub2 = await call('/ntputec/media', 'POST', {
+    token: student.token, mediaEpoch: student.classroom.breakout.mediaEpoch,
+    kind: 'subscribe', audio: [teacherId], video: [teacherId],
+  });
+  assert.equal(sub2.status, 200);
+  assert.equal(sub2.json.partial, false);
+  assert.deepEqual(Object.values(sub2.json.trackMap).map(entry => entry.kind).sort(), ['audio', 'video']);
+
+  // 3. 教師全關麥克風與相機，呼叫 unpublish 釋放 SFU session
+  const unpub = await call('/ntputec/media', 'POST', {
+    token: teacher.token, mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    kind: 'unpublish',
+  });
+  assert.equal(unpub.status, 200);
+  assert.deepEqual(rt.closed.find(item => item.sessionId === pubBoth.json.sessionId).mids, ['0', '1']);
+  const roster3 = (await call('/ntputec/events', 'POST', { token: student.token })).json.events
+    .findLast(e => e.type === 'roster');
+  const p3 = roster3.participants.find(p => p.id === teacherId);
+  assert.equal(p3.published, false);
+  assert.equal(p3.audioPublished, false);
+  assert.equal(p3.videoPublished, false);
+});
+
+test('SFU publish 與 subscribe 回傳軌道 errorCode 時會攔截失敗或標記 partial 觸發補連', async t => {
+  const { call, rt } = createHarness();
+  const teacher = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '林老師', title: '錯誤檢查課',
+  })).json;
+  t.after(() => call('/ntputec/class-end', 'POST', { token: teacher.token }));
+  const teacherId = teacher.classroom.breakout.mediaId;
+  const student = (await call('/ntputec/enter', 'POST', {
+    room: teacher.room, name: '學生丙',
+  })).json;
+
+  // 1. publish 回傳 track errorCode 時應回 502 並關閉失敗 session
+  const origPublish = rt.publishRealtimeTracks;
+  rt.publishRealtimeTracks = async (_env, sessionId, _offer, tracks) => ({
+    sessionId,
+    sessionDescription: { type: 'answer', sdp: 'v=0\r\n' },
+    tracks: tracks.map(track => ({ ...track, errorCode: 'track_error', errorDescription: 'missing ssrc' })),
+  });
+  const badPub = await call('/ntputec/media', 'POST', {
+    token: teacher.token, mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    kind: 'publish', offer: { type: 'offer', sdp: 'v=0\r\n' }, mids: { audio: '0' },
+  });
+  assert.equal(badPub.status, 502);
+  assert.equal(rt.closed.length, 1);
+
+  // 恢復正常 publish 雙軌
+  rt.publishRealtimeTracks = origPublish;
+  const okPub = await call('/ntputec/media', 'POST', {
+    token: teacher.token, mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    kind: 'publish', offer: { type: 'offer', sdp: 'v=0\r\n' }, mids: { audio: '0', video: '1' },
+  });
+  assert.equal(okPub.status, 200);
+
+  // 2. subscribe 全部 track 失敗回 502
+  const origSub = rt.subscribeRealtimeTracks;
+  rt.subscribeRealtimeTracks = async (_env, sessionId, tracks) => ({
+    sessionId,
+    sessionDescription: { type: 'offer', sdp: 'v=0\r\n' },
+    tracks: tracks.map(track => ({ ...track, errorCode: 'session_not_ready' })),
+  });
+  const allFailSub = await call('/ntputec/media', 'POST', {
+    token: student.token, mediaEpoch: student.classroom.breakout.mediaEpoch,
+    kind: 'subscribe', audio: [teacherId],
+  });
+  assert.equal(allFailSub.status, 502);
+
+  // 3. subscribe 部分 track 失敗回 200 且標記 partial: true，只映射成功軌道
+  rt.subscribeRealtimeTracks = async (_env, sessionId, tracks) => ({
+    sessionId,
+    sessionDescription: { type: 'offer', sdp: 'v=0\r\n' },
+    tracks: tracks.map((track, idx) => (idx === 0
+      ? { ...track, errorCode: 'track_not_found' }
+      : { ...track, mid: '0' })),
+  });
+  const partialSub = await call('/ntputec/media', 'POST', {
+    token: student.token, mediaEpoch: student.classroom.breakout.mediaEpoch,
+    kind: 'subscribe', audio: [teacherId], video: [teacherId],
+  });
+  assert.equal(partialSub.status, 200);
+  assert.equal(partialSub.json.partial, true);
+  assert.deepEqual(Object.keys(partialSub.json.trackMap), ['0']);
+  assert.equal(partialSub.json.trackMap['0'].kind, 'video');
+  rt.subscribeRealtimeTracks = origSub;
+});
