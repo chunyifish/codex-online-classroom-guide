@@ -16,6 +16,7 @@ const staticFiles = new Map([
   ['/history-page.js', ['history-page.js', 'text/javascript; charset=utf-8']],
   ['/teacher/history', ['history.html', 'text/html; charset=utf-8']],
   ['/download.js', ['download.js', 'text/javascript; charset=utf-8']],
+  ['/qrcode.js', ['qrcode.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 

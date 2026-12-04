@@ -1,7 +1,27 @@
 # PROGRESS
 
-- **更新日期**：2026-12-03
-- **最新正式版本**：即時字幕防假死與自動復活已發布至 Cloudflare，Version ID `57d2e15d-9125-4968-bb56-514847a1f4d7`，正式流量 100%。
+- **更新日期**：2026-12-04
+- **最新正式版本**：手機內建瀏覽器視訊黑畫面與圖示方塊修復（含學生入班 QR Code）已發布至 Cloudflare，Version ID `973420f0-bdb1-43d3-8321-0494bb934c0f`，正式流量 100%。
+
+## 2026-12-04 學生入班網址 QR Code
+
+- 新增零依賴離線純前端 ISO/IEC 18004 QR Code 產生模組 `public/qrcode.js`（同步至 `cloud/public/qrcode.js`，並加入 `cloud/scripts/sync-public.mjs`、`cloud/src/worker.js`、`server.mjs` 與 `sites/classroom-gateway/worker.js` 靜態資源清單）：
+  - 支援 UTF-8 Byte Mode、Error Correction Level M（15% 容錯率）、版本 1–12（最高 287 bytes）、8 組標準 Mask 評分與標準 4 格靜音白邊；直接於瀏覽器本機產生 SVG 向量圖與 720px+ 高解析 PNG 圖檔，無須呼叫外部第三方服務。
+- 更新 `public/index.html`、`public/app.js`、`public/style.css`（同步至 `cloud/public/`）：
+  - **課前大廳入口**：固定教師入口頁的「課前工具」列新增「學生 QR Code」按鈕（手機版調整為 2×2 網格），開課前即可預先展示或下載 QR Code PNG 貼入簡報。
+  - **課中頂部列入口**：上課中 `#invite-box` 於「複製入班連結」旁新增附圖示的「QR Code」按鈕（維持頂部列 43px 單排且學生端隔離隱藏），點擊彈出高對比白底黑碼視窗，內含課名、學生入班網址（Cloudflare 正式站自動對應根路徑短網址 `https://<domain>/`）、一鍵複製連結與「下載 PNG」。
+- **已驗證（自動化單元測試）**：`node cloud/scripts/sync-public.mjs` 與 `node --test cloud/test/classroom-hub.test.mjs` 全數通過 **22/22**（新增獨立 QR 解碼器驗證 Version 1～10 矩陣、Format/Version Info、Reed-Solomon 症候群全為 0 並完整還原原網址，以及 Worker `/qrcode.js`、`/ntputec/qrcode.js`、`/tec/qrcode.js` 靜態路由）。
+- **已驗證（本機瀏覽器預覽）**：以本機 `server.mjs` 搭配無頭 Edge 驗證教師課前大廳 QR 彈窗與 PNG 產檔（有效 PNG 標頭 23 KB）、上課中桌機（1280×760，頂部列 43px 零溢出）與手機（390×844）彈窗排版，以及學生端完全隱藏教師邀請與 QR 按鈕。
+- **已驗證（正式站上線核對）**：空堂預演並即時切版至 `0a89e794-dfd9-4fb7-904f-107d90bd1a71`（100% 流量），保留原課堂 Durable Object、私有 R2、品牌變數與 6 組機密綁定，並已清理私有暫存組態；核對 `/`、`/t`、`/h`、`/s` 轉址 `302`、師生與紀錄頁 HTTP `200`（含品牌抬頭與 QR 介面元素）、未授權紀錄查詢 `403`，以及正式站 `/ntputec/qrcode.js`、`/ntputec/app.js`、`/ntputec/style.css` SHA-256 雜湊與工作副本完全一致。
+- **2026-12-04 實機手機掃碼測試排查與修復（已發布上線 `973420f0-bdb1-43d3-8321-0494bb934c0f`）**：
+  - 使用者以 Android 系統內建瀏覽器掃碼登入測試課後，電腦端看得到手機相機畫面，但手機端本機「你」與教師畫面均顯示全黑（非頭像），且底部工具列圖示顯示為實心方塊。
+  - **已查出根因並修復**（`public/app.js`、`cloud/public/group.js`、`public/style.css`、`public/index.html`，已同步至 `cloud/public/`）：
+    1. 本機 `#local` 先掛入空的 `localStream`、事後 `addTrack` 又未呼叫 `.play()`，且進教室搬移 `#local-tile` DOM 後未續播，導致部分行動瀏覽器／內建瀏覽器停在黑畫面；改為先解除 `hidden`、依軌道建立新 `MediaStream([video])` 並主動呼叫 `play()`＋`loadedmetadata`／點擊手勢喚醒。
+    2. 遠端 `lessonTiles` 的 `<video>` 原本於 `hidden = true` 時指派 `srcObject`、缺 `muted`/`playsinline`/`webkit-playsinline` HTML 屬性且未呼叫 `.play()` 或監聽 `track.onunmute`；改為先顯示再掛流、補齊屬性、主動呼叫 `play()`，遭阻擋時透過 `#play-audio` 或手勢一併解鎖所有 `<video>` 與 `<audio>`。
+    3. `public/style.css` 4 處 `mask:` 缺少 `-webkit-mask:` 前綴，導致較舊核心之 Android 內建瀏覽器將 SVG 圖示繪製為實心方塊；已補齊 `-webkit-mask:`。
+  - **已驗證（自動化與正式站核對）**：通過語法檢查、`sync-public` 與 `node --test cloud/test/classroom-hub.test.mjs`（22/22）；空堂即時切版至 `973420f0-bdb1-43d3-8321-0494bb934c0f`（100% 流量），保留原課堂 Durable Object、私有 R2、品牌變數與 6 組機密綁定並清理暫存設定；核對 `/`、`/t`、`/h`、`/s` 轉址 `302`、師生與紀錄頁 HTTP `200`、未授權查詢 `403` 及 `/ntputec/qrcode.js`、`/ntputec/app.js`、`/ntputec/group.js`、`/ntputec/style.css` SHA-256 雜湊與工作副本完全一致。
+  - **已驗證（實體手機與電腦複測）**：使用者於新版正式站以手機掃描學生入班 QR Code 並實測雙向視訊與介面顯示，回報功能完全正常並指示同步至 GitHub。
+- **仍待驗收**：多人跨網路試教（含分組討論、PowerPoint 教材原音、日／越／泰字幕延遲量測、教材播放中填答、R2 附件與 MP4／TXT／SRT 匯出）仍依 `TODO.md` 逐項驗收。
 
 ## 2026-12-03 即時字幕防卡死與自動復活
 

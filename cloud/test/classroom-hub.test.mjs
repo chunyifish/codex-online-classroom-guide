@@ -6,6 +6,7 @@ import { CAPTION_LANGUAGES, captionPreviewFragment, refineCaption } from '../src
 import { issueHistoryToken, verifyHistoryToken } from '../src/chat-store.js';
 import { createRealtimeSession, generateIceServers } from '../src/realtime.js';
 import worker from '../src/worker.js';
+import { encodeQrMatrix, renderQrSvg } from '../public/qrcode.js';
 
 function createSqliteStorage() {
   const database = new DatabaseSync(':memory:');
@@ -1452,4 +1453,225 @@ test('SFU publish 與 subscribe 回傳軌道 errorCode 時會攔截失敗或標�
   assert.deepEqual(Object.keys(partialSub.json.trackMap), ['0']);
   assert.equal(partialSub.json.trackMap['0'].kind, 'video');
   rt.subscribeRealtimeTracks = origSub;
+});
+
+test('QR Code 編碼符合 ISO/IEC 18004 規格，RS 症候群為零且可獨立解碼還原網址', () => {
+  // 獨立的 GF(256) 與 QR 解碼驗證器，不共享 qrcode.js 內部實作
+  const gfMul = (a, b) => {
+    let p = 0;
+    for (let i = 0; i < 8; i++) {
+      if (b & 1) p ^= a;
+      const hi = a & 0x80;
+      a = (a << 1) & 0xff;
+      if (hi) a ^= 0x1d;
+      b >>>= 1;
+    }
+    return p;
+  };
+  const gfPow = (base, exp) => {
+    let res = 1;
+    for (let i = 0; i < exp; i++) res = gfMul(res, base);
+    return res;
+  };
+  const verifyRsSyndromes = (block, ecCount) => {
+    for (let i = 0; i < ecCount; i++) {
+      const root = gfPow(2, i);
+      let evalVal = 0;
+      for (const coeff of block) evalVal = gfMul(evalVal, root) ^ coeff;
+      assert.equal(evalVal, 0, `RS syndrome[${i}] 應為 0`);
+    }
+  };
+  const alignTable = [
+    null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34],
+    [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50], [6, 30, 54], [6, 32, 58],
+  ];
+  const blockTable = [
+    null,
+    [10, [[1, 16]]],
+    [16, [[1, 28]]],
+    [26, [[1, 44]]],
+    [18, [[2, 32]]],
+    [24, [[2, 43]]],
+    [16, [[4, 27]]],
+    [18, [[4, 31]]],
+    [22, [[2, 38], [2, 39]]],
+    [22, [[3, 36], [2, 37]]],
+    [26, [[4, 43], [1, 44]]],
+    [30, [[1, 50], [4, 51]]],
+    [22, [[6, 36], [2, 37]]],
+  ];
+  const maskFns = [
+    (r, c) => (r + c) % 2 === 0,
+    (r) => r % 2 === 0,
+    (_, c) => c % 3 === 0,
+    (r, c) => (r + c) % 3 === 0,
+    (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+    (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+    (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+    (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
+  ];
+  const decodeAndVerify = text => {
+    const { version, size, mask, matrix } = encodeQrMatrix(text);
+    assert.equal(size, version * 4 + 17);
+    assert.equal(matrix[size - 8][8], 1, 'Dark module 必須為深色');
+
+    // 驗證兩份 Format Information 一致且對應 Level M (00) + mask
+    const copy1Coords = [
+      [8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
+      [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8],
+    ];
+    let fmt1 = 0;
+    for (const [r, c] of copy1Coords) fmt1 = (fmt1 << 1) | matrix[r][c];
+    let fmt2 = 0;
+    for (let i = 0; i < 7; i++) fmt2 = (fmt2 << 1) | matrix[size - 1 - i][8];
+    for (let i = 0; i < 8; i++) fmt2 = (fmt2 << 1) | matrix[8][size - 8 + i];
+    assert.equal(fmt1, fmt2, '兩份 Format Information 必須一致');
+    const unmaskedFmt = fmt1 ^ 0x5412;
+    assert.equal((unmaskedFmt >>> 13) & 0b11, 0b00, '糾錯等級必須為 Level M');
+    assert.equal((unmaskedFmt >>> 10) & 0b111, mask, 'Format mask 必須相符');
+
+    // 驗證 Version >= 7 的 Version Information
+    if (version >= 7) {
+      let v1 = 0;
+      let v2 = 0;
+      for (let i = 17; i >= 0; i--) {
+        const a = size - 11 + (i % 3);
+        const b = Math.floor(i / 3);
+        v1 = (v1 << 1) | matrix[a][b];
+        v2 = (v2 << 1) | matrix[b][a];
+      }
+      assert.equal(v1, v2, '兩份 Version Information 必須一致');
+      assert.equal(v1 >>> 12, version, 'Version Information 應對應正確版本');
+    }
+
+    // 標記保留區域以反讀資料位元
+    const reserved = Array.from({ length: size }, () => new Uint8Array(size));
+    const markRect = (r0, c0, r1, c1) => {
+      for (let r = Math.max(0, r0); r <= Math.min(size - 1, r1); r++) {
+        for (let c = Math.max(0, c0); c <= Math.min(size - 1, c1); c++) reserved[r][c] = 1;
+      }
+    };
+    markRect(0, 0, 8, 8);
+    markRect(0, size - 8, 8, size - 1);
+    markRect(size - 8, 0, size - 1, 8);
+    for (let i = 0; i < size; i++) {
+      reserved[6][i] = 1;
+      reserved[i][6] = 1;
+    }
+    const centers = alignTable[version];
+    for (let i = 0; i < centers.length; i++) {
+      for (let j = 0; j < centers.length; j++) {
+        if ((i === 0 && j === 0) || (i === 0 && j === centers.length - 1) || (i === centers.length - 1 && j === 0)) continue;
+        markRect(centers[i] - 2, centers[j] - 2, centers[i] + 2, centers[j] + 2);
+      }
+    }
+    if (version >= 7) {
+      markRect(size - 11, 0, size - 9, 5);
+      markRect(0, size - 11, 5, size - 9);
+    }
+
+    const rawBits = [];
+    const fn = maskFns[mask];
+    let upward = true;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let step = 0; step < size; step++) {
+        const row = upward ? size - 1 - step : step;
+        for (let offset = 0; offset < 2; offset++) {
+          const col = right - offset;
+          if (reserved[row][col]) continue;
+          rawBits.push(matrix[row][col] ^ (fn(row, col) ? 1 : 0));
+        }
+      }
+      upward = !upward;
+    }
+
+    const [ecCount, groups] = blockTable[version];
+    const blockSpecs = [];
+    for (const [count, dataLen] of groups) {
+      for (let i = 0; i < count; i++) blockSpecs.push(dataLen);
+    }
+    const totalCodewords = blockSpecs.reduce((sum, len) => sum + len + ecCount, 0);
+    const codewords = [];
+    for (let i = 0; i < totalCodewords; i++) {
+      let byte = 0;
+      for (let b = 0; b < 8; b++) byte = (byte << 1) | rawBits[i * 8 + b];
+      codewords.push(byte);
+    }
+
+    const dataBlocks = blockSpecs.map(() => []);
+    const ecBlocks = blockSpecs.map(() => []);
+    let cursor = 0;
+    const maxDataLen = Math.max(...blockSpecs);
+    for (let i = 0; i < maxDataLen; i++) {
+      for (let b = 0; b < blockSpecs.length; b++) {
+        if (i < blockSpecs[b]) dataBlocks[b].push(codewords[cursor++]);
+      }
+    }
+    for (let i = 0; i < ecCount; i++) {
+      for (let b = 0; b < blockSpecs.length; b++) ecBlocks[b].push(codewords[cursor++]);
+    }
+
+    const allDataBytes = [];
+    for (let b = 0; b < blockSpecs.length; b++) {
+      verifyRsSyndromes([...dataBlocks[b], ...ecBlocks[b]], ecCount);
+      allDataBytes.push(...dataBlocks[b]);
+    }
+
+    const dataBits = [];
+    for (const byte of allDataBytes) {
+      for (let i = 7; i >= 0; i--) dataBits.push((byte >>> i) & 1);
+    }
+    let pos = 0;
+    const readBits = n => {
+      let val = 0;
+      for (let i = 0; i < n; i++) val = (val << 1) | dataBits[pos++];
+      return val;
+    };
+    assert.equal(readBits(4), 0b0100, '應為 Byte Mode');
+    const charCount = readBits(version <= 9 ? 8 : 16);
+    const decodedBytes = new Uint8Array(charCount);
+    for (let i = 0; i < charCount; i++) decodedBytes[i] = readBits(8);
+    assert.equal(new TextDecoder().decode(decodedBytes), text);
+    return version;
+  };
+
+  const samples = [
+    'https://a.co/', // Version 1
+    'https://class.example.workers.dev/', // Version 2
+    'http://127.0.0.1:8794/ntputec', // Version 2
+    'https://example.workers.dev/?room=abc12345-def6-7890&theme=light#key=test-secret-01', // Version 4/5
+    'https://example.workers.dev/ntputec?lesson=' + encodeURIComponent('教育心理學（三）') + '&pad=' + 'x'.repeat(85), // Version 7+ (測試 Version Info + 多區塊交錯)
+    'https://example.workers.dev/?room=' + 'a'.repeat(165), // Version 10 (16-bit char count)
+  ];
+  const versions = samples.map(decodeAndVerify);
+  assert.equal(versions[0], 1);
+  assert.ok(versions[4] >= 7, '應涵蓋 Version 7+ 以驗證 Version Information');
+  assert.ok(versions[5] >= 10, '應涵蓋 Version 10+ 以驗證 16-bit 字元計數');
+
+  const svg = renderQrSvg('https://class.example.workers.dev/', { label: '學生入班 "QR"' });
+  assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 \d+ \d+"/);
+  assert.match(svg, /aria-label="學生入班 &quot;QR&quot;"/);
+  assert.match(svg, /<path d="M/);
+
+  assert.throws(() => encodeQrMatrix(''), /網址/);
+  assert.throws(() => encodeQrMatrix('x'.repeat(300)), /過長/);
+});
+
+test('Worker 靜態路由正確提供 /qrcode.js 與 /ntputec/qrcode.js', async () => {
+  const env = {
+    ASSETS: {
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === '/qrcode.js') return new Response('export function encodeQrMatrix() {}', { status: 200 });
+        return new Response('Not Found', { status: 404 });
+      },
+    },
+  };
+  for (const path of ['/qrcode.js', '/ntputec/qrcode.js', '/tec/qrcode.js']) {
+    const res = await worker.fetch(new Request(`https://example.workers.dev${path}`), env);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('Content-Type') ?? '', /text\/javascript/);
+    assert.match(await res.text(), /encodeQrMatrix/);
+  }
 });

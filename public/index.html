@@ -93,6 +93,7 @@
         <button id="prepare-poll" type="button" aria-haspopup="dialog" hidden>單題投票</button>
         <button id="prepare-cloud" type="button" aria-haspopup="dialog" hidden>文字雲</button>
         <button id="prepare-breakout" type="button" aria-haspopup="dialog" hidden>分組討論</button>
+        <button id="show-entry-qr" type="button" aria-haspopup="dialog" hidden>學生 QR Code</button>
       </div>
       <a id="show-class-history" class="control-button" href="/ntputec/teacher/history" hidden>課堂紀錄</a>
     </aside>
@@ -119,7 +120,8 @@
         <div class="invite" id="invite-box">
           <label for="link" id="invite-label" hidden>邀請連結</label>
           <input id="link" readonly hidden>
-          <button id="copy">複製連結</button>
+          <button id="copy" type="button">複製連結</button>
+          <button id="show-qr" type="button" aria-haspopup="dialog" aria-label="顯示學生入班 QR Code">QR Code</button>
           <span id="copy-confirmation" role="status"></span>
         </div>
       </div>
@@ -452,6 +454,24 @@
         </div>
       </section>
       <p id="breakout-error" role="status"></p>
+    </dialog>
+    <dialog id="invite-qr-dialog" class="activity-panel teacher-dialog invite-qr-dialog" aria-labelledby="invite-qr-title">
+      <div class="panel-header">
+        <h2 id="invite-qr-title">學生入班 QR Code</h2>
+        <button id="close-invite-qr" type="button" class="panel-close" aria-label="關閉 QR Code">✕</button>
+      </div>
+      <p id="invite-qr-subtitle" class="invite-qr-subtitle" hidden></p>
+      <div id="invite-qr-code" class="invite-qr-code" aria-live="polite"></div>
+      <p class="invite-qr-hint">請學生用手機相機掃描即可開啟入班頁面（建議使用 Chrome 或 Safari，影音相容性最佳）。</p>
+      <div class="invite-qr-url-row">
+        <input id="invite-qr-url" type="text" readonly aria-label="學生入班網址">
+      </div>
+      <p id="invite-qr-status" class="invite-qr-status" role="status"></p>
+      <div class="dialog-actions invite-qr-actions">
+        <button id="copy-invite-qr" type="button" class="primary">複製入班連結</button>
+        <button id="download-invite-qr" type="button">下載 PNG</button>
+        <button id="dismiss-invite-qr" type="button">關閉</button>
+      </div>
     </dialog>
   </main>
 </body>

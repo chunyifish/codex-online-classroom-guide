@@ -2,6 +2,7 @@ import { download } from './download.js';
 import { lessonRecording } from './lesson-recording.js';
 import { openActivityDraft, openDraftLibrary } from './teacher-tools.js';
 import { classroomResponse, readChatFile } from './attachments.js';
+import { renderQrPngBlob, renderQrSvg } from './qrcode.js';
 
 const view = Object.fromEntries(
   [...document.querySelectorAll('[id]')].map(element => [element.id, element]),
@@ -75,6 +76,8 @@ let classroomEntry = false;
 let showShareCamera = true;
 let fixedTimer;
 let copyConfirmationTimer;
+let qrStatusTimer;
+let qrCurrent = null;
 let statusTimer;
 let statusHideTimer;
 let statusRemaining = 0;
@@ -173,6 +176,49 @@ function useClassroomTitle() {
   view['classroom-brand'].hidden = false;
 }
 
+function buildStudentInviteUrl(room) {
+  const cloudRootInvite = fixedEntry && apiPrefix === '/ntputec' &&
+    document.documentElement.hasAttribute('data-cloud-classroom');
+  const url = new URL(cloudRootInvite ? '/' : fixedEntry ? apiPrefix : '/', location.href);
+  if (lightPreview) url.searchParams.set('theme', 'light');
+  if (!fixedEntry && room) {
+    url.searchParams.set('room', room);
+    if (testKey) url.hash = new URLSearchParams({ key: testKey }).toString();
+  }
+  return url.href;
+}
+
+function closeInviteQrDialog() {
+  clearTimeout(qrStatusTimer);
+  const dialog = view['invite-qr-dialog'];
+  if (dialog?.open) dialog.close();
+}
+
+function openInviteQrDialog({ url, subtitle = '', filenameBase = '' }) {
+  const dialog = view['invite-qr-dialog'];
+  if (!dialog || !url) return;
+  try {
+    const svgText = renderQrSvg(url, { label: `學生入班 QR Code：${url}` });
+    const parsed = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+    const svgNode = parsed.documentElement;
+    if (!svgNode || svgNode.nodeName.toLowerCase() !== 'svg') {
+      throw new Error('無法建立 QR Code 向量圖。');
+    }
+    view['invite-qr-code'].replaceChildren(document.importNode(svgNode, true));
+  } catch (error) {
+    report(error);
+    return;
+  }
+  qrCurrent = { url, filenameBase: filenameBase || view['classroom-brand-unit']?.textContent || '同步教室' };
+  const cleanSubtitle = String(subtitle ?? '').trim();
+  view['invite-qr-subtitle'].textContent = cleanSubtitle;
+  view['invite-qr-subtitle'].hidden = !cleanSubtitle;
+  view['invite-qr-url'].value = url;
+  clearTimeout(qrStatusTimer);
+  view['invite-qr-status'].textContent = '';
+  if (!dialog.open) dialog.showModal();
+}
+
 function configureTeacherTools(pollSupported = true) {
   if (!pollSupported) return;
   for (const [id, kind] of [['prepare-poll', 'poll'], ['prepare-cloud', 'word-cloud']]) {
@@ -181,6 +227,17 @@ function configureTeacherTools(pollSupported = true) {
   }
   view['prepare-breakout'].hidden = false;
   view['prepare-breakout'].onclick = () => openActivityDraft(view, 'breakout', status);
+  if (fixedTeacher && view['show-entry-qr']) {
+    view['show-entry-qr'].hidden = false;
+    view['show-entry-qr'].onclick = () => {
+      const lessonName = view['lesson-title'].value.trim();
+      openInviteQrDialog({
+        url: buildStudentInviteUrl(),
+        subtitle: lessonName || '同步教室固定學生入口',
+        filenameBase: lessonName || view['classroom-brand-unit']?.textContent || '同步教室',
+      });
+    };
+  }
   if (document.documentElement.hasAttribute('data-cloud-classroom')) {
     const history = view['show-class-history'];
     history.hidden = false;
@@ -189,6 +246,7 @@ function configureTeacherTools(pollSupported = true) {
 }
 
 function showClassEnded(title) {
+  closeInviteQrDialog();
   useClassroomTitle();
   if (session) leave();
   else stopDevices();
@@ -435,6 +493,7 @@ function leave(message = '已離開會議。') {
   const current = session;
   if (!current) return;
   session = null;
+  closeInviteQrDialog();
   clearTimeout(copyConfirmationTimer);
   if (view['copy-confirmation']) view['copy-confirmation'].textContent = '';
   current.recording?.stop();
@@ -660,15 +719,8 @@ async function enterRoom() {
       fixedTeacher,
       teacherCode: fixedTeacher ? view['fixed-teacher-code'].value : undefined,
     });
-    const cloudRootInvite = fixedEntry && apiPrefix === '/ntputec' &&
-      document.documentElement.hasAttribute('data-cloud-classroom');
-    const url = new URL(cloudRootInvite ? '/' : fixedEntry ? apiPrefix : '/', location.href);
-    if (lightPreview) url.searchParams.set('theme', 'light');
-    if (!fixedEntry) {
-      url.searchParams.set('room', room);
-      if (testKey) url.hash = new URLSearchParams({ key: testKey }).toString();
-    }
-    view.link.value = url.href;
+    const inviteHref = buildStudentInviteUrl(room);
+    view.link.value = inviteHref;
     view.link.hidden = true;
     view['invite-label'].hidden = true;
     const events = new AbortController();
@@ -681,7 +733,7 @@ async function enterRoom() {
       current.requiredActivities = Object.hasOwn(lesson, 'activityResult');
       roomFromUrl = room;
       if (!fixedEntry) {
-        try { history.replaceState(null, '', url); } catch { /* The live room is still available. */ }
+        try { history.replaceState(null, '', inviteHref); } catch { /* The live room is still available. */ }
       }
       saveClass({ resume, name, teacher: lesson.teacher });
       view['fixed-teacher-code'].value = '';
@@ -730,6 +782,7 @@ async function enterRoom() {
       });
       view['local-avatar'].textContent = Array.from(name)[0];
       view['group-videos'].prepend(view['local-tile']);
+      if (view.local.srcObject && !view.local.hidden) ensureVideoPlaying(view.local);
     }
     if (grouped) {
       view['group-settings'].open = !lesson;
@@ -815,6 +868,34 @@ view.entry.addEventListener('submit', event => {
   void enterRoom();
 });
 
+function ensureVideoPlaying(videoElement) {
+  if (!videoElement) return;
+  videoElement.autoplay = true;
+  videoElement.muted = true;
+  videoElement.playsInline = true;
+  videoElement.setAttribute('muted', '');
+  videoElement.setAttribute('playsinline', '');
+  videoElement.setAttribute('webkit-playsinline', '');
+  if (!videoElement.srcObject || videoElement.hidden) return;
+  const playNow = () => {
+    if (!videoElement.srcObject || videoElement.hidden) return;
+    const promise = videoElement.play();
+    if (promise && typeof promise.catch === 'function') promise.catch(() => {});
+  };
+  playNow();
+  videoElement.onloadedmetadata = playNow;
+}
+
+function resumeVisibleVideos() {
+  for (const videoElement of document.querySelectorAll('video')) {
+    if (videoElement.hidden || !videoElement.srcObject || !videoElement.paused) continue;
+    videoElement.muted = true;
+    videoElement.playsInline = true;
+    const promise = videoElement.play();
+    if (promise && typeof promise.catch === 'function') promise.catch(() => {});
+  }
+}
+
 function updateControls() {
   const video = devices.share || devices.camera;
   session?.recording?.updateInputs(video, devices.mic);
@@ -823,9 +904,17 @@ function updateControls() {
     if (track !== video) localStream.removeTrack(track);
   }
   if (video && !localStream.getTracks().includes(video)) localStream.addTrack(video);
-  view.local.srcObject = localStream;
-  view.local.hidden = Boolean(session?.classroom && !video);
-  view['local-avatar'].hidden = !view.local.hidden;
+  // 先解除 hidden，再於軌道變動時建立新 MediaStream 並主動呼叫 play()，避免行動瀏覽器對空串流 addTrack 後維持黑畫面。
+  const localHidden = Boolean(session?.classroom && !video);
+  view.local.hidden = localHidden;
+  view['local-avatar'].hidden = !localHidden;
+  const currentLocalTrack = view.local.srcObject?.getVideoTracks?.()[0] ?? null;
+  if (video) {
+    if (currentLocalTrack !== video) view.local.srcObject = new MediaStream([video]);
+    ensureVideoPlaying(view.local);
+  } else if (view.local.srcObject) {
+    view.local.srcObject = null;
+  }
   const shareCamera = view['local-share-camera'];
   const hasShareCamera = Boolean(session?.classroom && devices.share && devices.camera);
   if (view['toggle-share-camera']) {
@@ -834,15 +923,20 @@ function updateControls() {
     view['toggle-share-camera'].textContent = showShareCamera ? '隱藏小鏡頭' : '顯示小鏡頭';
   }
   const cameraPreview = (hasShareCamera && showShareCamera) ? devices.camera : null;
+  shareCamera.hidden = !cameraPreview;
   if ((shareCamera.srcObject?.getVideoTracks()[0] ?? null) !== cameraPreview) {
     shareCamera.srcObject = cameraPreview ? new MediaStream([cameraPreview]) : null;
   }
-  shareCamera.hidden = !cameraPreview;
+  if (cameraPreview) ensureVideoPlaying(shareCamera);
   updateMaterial();
   session?.group?.refreshGallery();
-  view.preview.srcObject = session ? null : localStream;
-  view.preview.hidden = Boolean(session || !devices.camera);
+  const previewTrack = session ? null : devices.camera;
+  view.preview.hidden = !previewTrack;
   view['preview-placeholder'].hidden = !view.preview.hidden;
+  if ((view.preview.srcObject?.getVideoTracks?.()[0] ?? null) !== previewTrack) {
+    view.preview.srcObject = previewTrack ? new MediaStream([previewTrack]) : null;
+  }
+  if (previewTrack) ensureVideoPlaying(view.preview);
   updateMicCheck();
   const labels = {
     mic: ['開啟麥克風', '關閉麥克風'],
@@ -880,6 +974,8 @@ function updateMaterial() {
     next.hidden = false;
     next.classList.add('shared-content');
     stage.append(next);
+    const movedVideo = next.querySelector('video');
+    if (movedVideo) ensureVideoPlaying(movedVideo);
   }
   stage.hidden = !next;
   session?.classroom?.material(Boolean(next));
@@ -991,7 +1087,13 @@ async function toggleDevice(key) {
 }
 
 for (const [key, buttons] of Object.entries(deviceButtons)) {
-  for (const button of buttons) button.addEventListener('click', () => toggleDevice(key));
+  for (const button of buttons) button.addEventListener('click', () => {
+    resumeVisibleVideos();
+    void toggleDevice(key);
+  });
+}
+if (view['group-panel']) {
+  view['group-panel'].addEventListener('pointerdown', resumeVisibleVideos, { passive: true });
 }
 if (view['toggle-share-camera']) {
   view['toggle-share-camera'].addEventListener('click', () => {
@@ -1032,6 +1134,55 @@ view.copy.addEventListener('click', async () => {
     status('請複製已選取的邀請連結。');
   }
 });
+if (view['show-qr']) {
+  view['show-qr'].addEventListener('click', () => {
+    const lessonName = !view['live-lesson-title'].hidden ? view['live-lesson-title'].textContent.trim() : '';
+    openInviteQrDialog({
+      url: view.link.value,
+      subtitle: lessonName || '掃描立即加入會議',
+      filenameBase: lessonName || view['classroom-brand-unit']?.textContent || '同步教室',
+    });
+  });
+}
+if (view['invite-qr-dialog']) {
+  const dialog = view['invite-qr-dialog'];
+  const setQrStatus = text => {
+    clearTimeout(qrStatusTimer);
+    view['invite-qr-status'].textContent = text;
+    if (text) qrStatusTimer = setTimeout(() => { view['invite-qr-status'].textContent = ''; }, 2800);
+  };
+  view['close-invite-qr'].addEventListener('click', closeInviteQrDialog);
+  view['dismiss-invite-qr'].addEventListener('click', closeInviteQrDialog);
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) closeInviteQrDialog();
+  });
+  view['invite-qr-url'].addEventListener('focus', () => view['invite-qr-url'].select());
+  view['copy-invite-qr'].addEventListener('click', async () => {
+    if (!qrCurrent?.url) return;
+    try {
+      await navigator.clipboard.writeText(qrCurrent.url);
+      setQrStatus('已複製學生入班連結。');
+    } catch {
+      view['invite-qr-url'].focus();
+      view['invite-qr-url'].select();
+      setQrStatus('請複製已選取的入班網址。');
+    }
+  });
+  view['download-invite-qr'].addEventListener('click', async () => {
+    if (!qrCurrent?.url) return;
+    const btn = view['download-invite-qr'];
+    btn.disabled = true;
+    try {
+      const blob = await renderQrPngBlob(qrCurrent.url, { pixelSize: 720, caption: qrCurrent.url });
+      download(blob, qrCurrent.filenameBase, '學生入班QR.png');
+      setQrStatus('已下載高解析 QR Code 圖檔（PNG）。');
+    } catch (error) {
+      setQrStatus(error instanceof Error ? error.message : '下載 QR Code 失敗。');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
 window.addEventListener('pagehide', () => {
   if (session) leave();
   else stopDevices();

@@ -15,6 +15,7 @@ const files = new Map([
   ['/teacher-tools.js', ['teacher-tools.js', 'text/javascript; charset=utf-8']],
   ['/attachments.js', ['attachments.js', 'text/javascript; charset=utf-8']],
   ['/download.js', ['download.js', 'text/javascript; charset=utf-8']],
+  ['/qrcode.js', ['qrcode.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 const rooms = new Map();

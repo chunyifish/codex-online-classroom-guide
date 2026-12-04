@@ -18,6 +18,7 @@ const sharedFiles = [
   'lesson-recording.js',
   'teacher-tools.js',
   'attachments.js',
+  'qrcode.js',
 ];
 
 await mkdir(targetDir, { recursive: true });

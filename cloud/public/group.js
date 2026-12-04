@@ -523,6 +523,52 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     return (sharing.find(person => person.id === roster.host) ?? sharing[0])?.id;
   }
 
+  function configureInlineVideo(video) {
+    video.autoplay = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute('muted', '');
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+  }
+
+  function attemptVideoPlay(video) {
+    if (closed || !video || video.hidden || !video.srcObject) return;
+    configureInlineVideo(video);
+    const promise = video.play();
+    if (promise && typeof promise.catch === 'function') {
+      promise.catch(() => {
+        if (closed || video.hidden || !video.srcObject) return;
+        view['play-audio'].hidden = false;
+      });
+    }
+  }
+
+  function attachVideoTrack(video, currentTrack, nextTrack) {
+    configureInlineVideo(video);
+    if (!nextTrack) {
+      if (currentTrack) video.srcObject = null;
+      video.onloadedmetadata = null;
+      video.hidden = true;
+      return null;
+    }
+    video.hidden = false;
+    if (currentTrack !== nextTrack || !video.srcObject) {
+      video.srcObject = new MediaStream([nextTrack]);
+      const replay = () => {
+        if (closed || video.hidden) return;
+        const activeTrack = video.srcObject?.getVideoTracks?.()[0] ?? null;
+        if (activeTrack === nextTrack && video.paused) attemptVideoPlay(video);
+      };
+      video.onloadedmetadata = replay;
+      nextTrack.addEventListener?.('unmute', replay);
+      attemptVideoPlay(video);
+    } else if (video.paused) {
+      attemptVideoPlay(video);
+    }
+    return nextTrack;
+  }
+
   function renderLessonTiles() {
     const participants = roster.participants.filter(person => person.id !== id);
     const present = new Set(participants.map(person => person.id));
@@ -540,9 +586,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
         tile.className = 'tile';
         tile.dataset.peer = person.id;
         const video = document.createElement('video');
-        video.autoplay = true;
-        video.muted = true;
-        video.playsInline = true;
+        configureInlineVideo(video);
         const avatar = document.createElement('span');
         avatar.className = 'participant-avatar';
         avatar.setAttribute('aria-hidden', 'true');
@@ -556,11 +600,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
         lessonTiles.set(person.id, item);
       }
       const track = (person.camera && receivedStreams.get(person.id)?.video) || null;
-      if (item.track !== track) {
-        item.video.srcObject = track ? new MediaStream([track]) : null;
-        item.track = track;
-      }
-      item.video.hidden = !track;
+      item.track = attachVideoTrack(item.video, item.track, track);
       item.avatar.hidden = Boolean(track);
       item.tile.classList.remove('presenting');
       item.tile.style.order = person.id === presenter ? -1 : item.baseOrder;
@@ -574,19 +614,14 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
         tile.className = 'tile presenting';
         tile.dataset.remoteShare = '1';
         const video = document.createElement('video');
-        video.autoplay = true;
-        video.muted = true;
-        video.playsInline = true;
+        configureInlineVideo(video);
         const caption = document.createElement('figcaption');
         tile.append(video, caption);
         remoteShareTile = { tile, video, caption, track: null };
       }
       remoteShareTile.tile.dataset.peer = presenterPerson.id;
       remoteShareTile.caption.textContent = presenterPerson.name;
-      if (remoteShareTile.track !== shareTrack) {
-        remoteShareTile.video.srcObject = new MediaStream([shareTrack]);
-        remoteShareTile.track = shareTrack;
-      }
+      remoteShareTile.track = attachVideoTrack(remoteShareTile.video, remoteShareTile.track, shareTrack);
       if (!remoteShareTile.tile.isConnected) receiveGrid.append(remoteShareTile.tile);
     } else if (remoteShareTile) {
       remoteShareTile.video.srcObject = null;
@@ -596,7 +631,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
 
     onMaterialChange?.();
     if (presenterPerson && shareTrack && remoteShareTile?.video) {
-      remoteShareTile.video.play().catch(() => {});
+      attemptVideoPlay(remoteShareTile.video);
     }
     refreshGallery();
     renderInteractions();
@@ -611,13 +646,18 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
   }
 
   async function unlockAudioElements() {
-    const audio = [...audioElements.values()].map(item => item.element);
-    if (sharedAudio.srcObject) audio.push(sharedAudio);
-    if (!audio.length) {
+    const media = [...audioElements.values()].map(item => item.element);
+    if (sharedAudio.srcObject) media.push(sharedAudio);
+    for (const item of lessonTiles.values()) {
+      if (item.video.srcObject && !item.video.hidden) media.push(item.video);
+    }
+    if (remoteShareTile?.video?.srcObject && !remoteShareTile.video.hidden) media.push(remoteShareTile.video);
+    if (view.local?.srcObject && !view.local.hidden) media.push(view.local);
+    if (!media.length) {
       view['play-audio'].hidden = true;
       return true;
     }
-    const result = await Promise.allSettled(audio.map(element => element.play()));
+    const result = await Promise.allSettled(media.map(element => element.play()));
     const ok = result.every(item => item.status === 'fulfilled');
     if (ok && !closed) view['play-audio'].hidden = true;
     return ok;
@@ -641,10 +681,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
         tile.className = 'tile';
         tile.dataset.peer = peer;
         const video = document.createElement('video');
-        video.autoplay = true;
-        video.muted = true;
-        video.playsInline = true;
-        video.srcObject = new MediaStream([tracks.video]);
+        attachVideoTrack(video, null, tracks.video);
         const name = document.createElement('figcaption');
         name.textContent = person?.name ?? '參與者';
         tile.append(video, name);

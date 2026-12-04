@@ -4,7 +4,7 @@ const endpoints = new Set([
 ]);
 const assets = new Set([
   '/', '/app.js', '/group.js', '/classroom.js', '/captions.js', '/breakout.js', '/download.js', '/lesson-recording.js',
-  '/style.css', '/capabilities',
+  '/teacher-tools.js', '/attachments.js', '/qrcode.js', '/style.css', '/capabilities',
 ]);
 const fixedPrefix = '/ntputec';
 const previewPrefix = '/tec';
