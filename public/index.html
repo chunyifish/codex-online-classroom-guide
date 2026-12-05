@@ -90,8 +90,7 @@
     <aside class="teacher-tools" aria-label="教師工具">
       <h2 class="teacher-tools-heading">課前工具</h2>
       <div class="teacher-tools-actions">
-        <button id="prepare-poll" type="button" aria-haspopup="dialog" hidden>單題投票</button>
-        <button id="prepare-cloud" type="button" aria-haspopup="dialog" hidden>文字雲</button>
+        <button id="prepare-quiz" type="button" aria-haspopup="dialog" hidden>課堂出題</button>
         <button id="prepare-breakout" type="button" aria-haspopup="dialog" hidden>分組討論</button>
         <button id="show-entry-qr" type="button" aria-haspopup="dialog" hidden>學生 QR Code</button>
       </div>
@@ -144,13 +143,15 @@
         <div id="class-tools" class="class-tools" hidden>
           <button id="raise-hand" type="button" aria-pressed="false" hidden>舉手</button>
           <button id="show-raised-hands" type="button" aria-haspopup="dialog" hidden>舉手名單</button>
+          <button id="show-lottery" type="button" aria-haspopup="dialog" hidden>抽籤點名</button>
+          <button id="show-buzzer" type="button" aria-haspopup="dialog" hidden>限時搶答</button>
+          <button id="show-points" type="button" aria-haspopup="dialog" hidden>課堂加分</button>
           <button id="show-reactions" type="button" popovertarget="reaction-menu" hidden>表情</button>
           <button id="show-breakouts" aria-haspopup="dialog" hidden>分組討論</button>
           <button id="show-breakout-chat" aria-controls="breakout-chat" aria-pressed="false" hidden>小組聊天室</button>
           <button id="full-material" hidden>全螢幕顯示教材</button>
           <button id="show-chat" aria-controls="chat-panel" aria-pressed="false">聊天室</button>
-          <button id="show-poll" aria-controls="poll-panel" aria-pressed="false">單題投票</button>
-          <button id="show-cloud" aria-controls="cloud-panel" aria-pressed="false" hidden>文字雲</button>
+          <button id="show-quiz" aria-controls="quiz-panel" aria-pressed="false" hidden>課堂出題</button>
           <button id="toggle-captions" type="button" aria-pressed="false" hidden>即時字幕：關閉</button>
           <label id="caption-language-wrap" class="caption-menu-language" hidden>
             <span>字幕語言</span>
@@ -177,6 +178,52 @@
       </div>
       <p id="reaction-feedback" role="status" hidden></p>
       <div id="floating-reactions" aria-hidden="true"></div>
+      <div id="interact-overlay" class="interact-overlay" aria-live="polite">
+        <section id="lottery-reveal-card" class="interact-card lottery-card" aria-label="抽籤結果" hidden>
+          <div class="interact-card-head">
+            <span class="interact-card-tag">🎲 抽籤點名</span>
+            <span id="lottery-reveal-meta" class="interact-card-meta"></span>
+          </div>
+          <p id="lottery-reveal-name" class="lottery-reveal-name"></p>
+          <div class="interact-card-actions">
+            <button id="lottery-reveal-award" type="button" class="primary" hidden>+1 加分</button>
+            <button id="lottery-reveal-close" type="button">收起</button>
+          </div>
+        </section>
+        <section id="buzzer-reveal-card" class="interact-card buzzer-card" aria-label="限時搶答" hidden>
+          <div class="interact-card-head">
+            <span class="interact-card-tag">🔔 限時搶答</span>
+            <span id="buzzer-reveal-status" class="interact-card-meta"></span>
+          </div>
+          <p id="buzzer-reveal-prompt" class="buzzer-reveal-prompt" hidden></p>
+          <button id="buzzer-buzz-btn" type="button" class="primary buzzer-buzz-btn" hidden>🔔 搶答！</button>
+          <p id="buzzer-buzzed-note" class="buzzer-buzzed-note" role="status" hidden></p>
+          <ol id="buzzer-reveal-list" class="buzzer-reveal-list" hidden></ol>
+          <div id="buzzer-reveal-actions" class="interact-card-actions" hidden>
+            <button id="buzzer-reveal-award" type="button" class="primary" hidden>+1 加分</button>
+            <button id="buzzer-reveal-reopen" type="button">重開一輪</button>
+            <button id="buzzer-reveal-clear" type="button">關閉</button>
+          </div>
+          <div class="interact-card-actions">
+            <button id="buzzer-reveal-student-close" type="button" hidden>收起</button>
+          </div>
+        </section>
+        <div id="points-toast" class="points-toast" role="status" hidden>
+          <span id="points-toast-text"></span>
+          <button id="points-toast-close" type="button" aria-label="關閉加分提示">✕</button>
+        </div>
+      </div>
+      <div id="live-status-dock" class="live-status-dock" aria-live="polite">
+        <div id="activity-progress-capsule" class="status-capsule activity-capsule" role="region" aria-label="進行中活動進度" hidden>
+          <span class="status-capsule-dot" aria-hidden="true"></span>
+          <span id="activity-progress-text" class="status-capsule-text"></span>
+          <button id="activity-progress-action" class="status-capsule-action" type="button">查看結果</button>
+        </div>
+        <button id="raised-hands-capsule" class="status-capsule hands-capsule" type="button" aria-haspopup="dialog" hidden>
+          <span class="hands-capsule-icon" aria-hidden="true">✋</span>
+          <span id="raised-hands-capsule-text" class="status-capsule-text"></span>
+        </button>
+      </div>
       <section id="caption-bar" class="caption-bar" aria-label="即時字幕" aria-live="polite" hidden>
         <div class="caption-bar-inner">
           <div id="caption-lines" class="caption-lines"></div>
@@ -298,52 +345,124 @@
             <small id="chat-file-status" class="chat-file-status" role="status"></small>
           </form>
         </section>
-        <section id="poll-panel" aria-label="單題投票" hidden>
+        <section id="quiz-panel" aria-label="課堂出題" hidden>
           <div class="panel-header">
-            <h2 id="poll-heading">單題投票</h2>
-            <button id="close-poll-panel" class="panel-close" type="button" aria-label="關閉單題投票">✕</button>
+            <h2 id="quiz-panel-title">課堂出題</h2>
+            <button id="close-quiz-panel" class="panel-close" type="button" aria-label="關閉課堂出題">✕</button>
           </div>
-          <p id="poll-state" role="status"></p>
-          <p id="poll-question" class="activity-text" hidden></p>
-          <form id="vote-form" hidden>
-            <fieldset><legend>選擇一項</legend><div id="poll-options"></div></fieldset>
-            <button id="send-vote" class="primary" type="submit">送出投票</button>
-          </form>
-          <ul id="poll-results" class="poll-results" aria-label="投票統計" hidden></ul>
-          <button id="close-poll" hidden>結束調查</button>
-          <button id="show-poll-result" type="button" hidden>再次公布結果</button>
-          <div id="poll-tools" hidden>
-            <p id="saved-poll"></p>
-            <ol id="draft-option-preview" aria-label="草稿選項"></ol>
-            <button id="choose-poll-draft" type="button">選擇草稿</button>
-            <button id="edit-poll" type="button">編輯本次投票</button>
-            <button id="launch-poll" class="primary">開始調查</button>
+          <div id="quiz-tabs" class="quiz-tabs" role="tablist" aria-label="出題題型">
+            <button id="quiz-tab-poll" type="button" role="tab" data-quiz-tab="poll" aria-selected="true">投票</button>
+            <button id="quiz-tab-cloud" type="button" role="tab" data-quiz-tab="cloud" aria-selected="false">文字雲</button>
+            <button id="quiz-tab-short-answer" type="button" role="tab" data-quiz-tab="short-answer" aria-selected="false">簡答</button>
+            <button id="quiz-tab-rating" type="button" role="tab" data-quiz-tab="rating" aria-selected="false">評分</button>
           </div>
-        </section>
-        <section id="cloud-panel" aria-label="文字雲" hidden>
-          <div class="panel-header">
-            <h2>文字雲</h2>
-            <button id="close-cloud-panel" class="panel-close" type="button" aria-label="關閉文字雲">✕</button>
-          </div>
-          <form id="cloud-publish" hidden>
-            <div class="draft-actions">
-              <button id="choose-cloud-draft" type="button">選擇草稿</button>
-              <button id="save-cloud-draft" type="button">另存新草稿</button>
+          <section id="poll-panel" class="quiz-subpanel" aria-label="單題投票" hidden>
+            <h3 id="poll-heading" class="sr-only">單題投票</h3>
+            <p id="poll-state" role="status"></p>
+            <p id="poll-question" class="activity-text" hidden></p>
+            <form id="vote-form" hidden>
+              <fieldset><legend>選擇一項</legend><div id="poll-options"></div></fieldset>
+              <button id="send-vote" class="primary" type="submit">送出投票</button>
+            </form>
+            <ul id="poll-results" class="poll-results" aria-label="投票統計" hidden></ul>
+            <button id="close-poll" hidden>結束調查</button>
+            <button id="show-poll-result" type="button" hidden>再次公布結果</button>
+            <div id="poll-tools" hidden>
+              <p id="saved-poll"></p>
+              <ol id="draft-option-preview" aria-label="草稿選項"></ol>
+              <button id="choose-poll-draft" type="button">選擇草稿</button>
+              <button id="edit-poll" type="button">編輯本次投票</button>
+              <button id="launch-poll" class="primary">開始調查</button>
             </div>
-            <label for="cloud-topic">文字雲題目</label>
-            <textarea id="cloud-topic" maxlength="240" rows="2" required></textarea>
-            <button id="launch-cloud" class="primary" type="submit">發布文字雲</button>
-          </form>
-          <p id="cloud-question" class="activity-text" hidden></p>
-          <p id="cloud-status" role="status"></p>
-          <form id="cloud-response" hidden>
-            <label for="cloud-word">你的關鍵詞</label>
-            <input id="cloud-word" maxlength="24" required autocomplete="off">
-            <button id="send-cloud" class="primary" type="submit">送出關鍵詞</button>
-          </form>
-          <ul id="cloud-words" class="cloud-words" aria-label="關鍵詞與出現次數" hidden></ul>
-          <button id="close-cloud" type="button" hidden>結束文字雲</button>
-          <button id="show-cloud-result" type="button" hidden>再次公布結果</button>
+          </section>
+          <section id="cloud-panel" class="quiz-subpanel" aria-label="文字雲" hidden>
+            <form id="cloud-publish" hidden>
+              <div class="draft-actions">
+                <button id="choose-cloud-draft" type="button">選擇草稿</button>
+                <button id="save-cloud-draft" type="button">另存新草稿</button>
+              </div>
+              <label for="cloud-topic">文字雲題目</label>
+              <textarea id="cloud-topic" maxlength="240" rows="2" required></textarea>
+              <button id="launch-cloud" class="primary" type="submit">發布文字雲</button>
+            </form>
+            <p id="cloud-question" class="activity-text" hidden></p>
+            <p id="cloud-status" role="status"></p>
+            <form id="cloud-response" hidden>
+              <label for="cloud-word">你的關鍵詞</label>
+              <input id="cloud-word" maxlength="24" required autocomplete="off">
+              <button id="send-cloud" class="primary" type="submit">送出關鍵詞</button>
+            </form>
+            <ul id="cloud-words" class="cloud-words" aria-label="關鍵詞與出現次數" hidden></ul>
+            <button id="close-cloud" type="button" hidden>結束文字雲</button>
+            <button id="show-cloud-result" type="button" hidden>再次公布結果</button>
+          </section>
+          <section id="short-answer-panel" class="quiz-subpanel" aria-label="簡答題" hidden>
+            <form id="sa-publish" hidden>
+              <div class="draft-actions">
+                <button id="choose-sa-draft" type="button">選擇草稿</button>
+                <button id="save-sa-draft" type="button">另存新草稿</button>
+              </div>
+              <label for="sa-topic">簡答題目</label>
+              <textarea id="sa-topic" maxlength="240" rows="2" required placeholder="請輸入開放式問題（最多 240 字）"></textarea>
+              <button id="launch-sa" class="primary" type="submit">發布簡答題</button>
+            </form>
+            <p id="sa-question" class="activity-text" hidden></p>
+            <p id="sa-status" role="status"></p>
+            <form id="sa-response" hidden>
+              <label for="sa-answer">你的回答（匿名呈現）</label>
+              <textarea id="sa-answer" maxlength="200" rows="3" required placeholder="請輸入你的回答（最多 200 字）…"></textarea>
+              <div class="sa-form-foot">
+                <small id="sa-char-count" class="sa-char-count">0 / 200</small>
+                <button id="send-sa" class="primary" type="submit">送出回答</button>
+              </div>
+            </form>
+            <section id="sa-spotlight" class="sa-spotlight" aria-label="代表性回答放大檢視" hidden>
+              <div class="sa-spotlight-head">
+                <span id="sa-spotlight-index" class="sa-spotlight-index"></span>
+                <button id="sa-spotlight-close" type="button">返回列表</button>
+              </div>
+              <blockquote id="sa-spotlight-text" class="sa-spotlight-text"></blockquote>
+              <div class="sa-spotlight-nav">
+                <button id="sa-spotlight-prev" type="button">← 上一則</button>
+                <button id="sa-spotlight-next" type="button">下一則 →</button>
+              </div>
+            </section>
+            <ul id="sa-answers" class="sa-answers" aria-label="匿名簡答列表" hidden></ul>
+            <button id="close-sa" type="button" hidden>結束並公布結果</button>
+            <button id="show-sa-result" type="button" hidden>再次公布結果</button>
+          </section>
+          <section id="rating-panel" class="quiz-subpanel" aria-label="量表評分" hidden>
+            <form id="rating-publish" hidden>
+              <div class="draft-actions">
+                <button id="choose-rating-draft" type="button">選擇草稿</button>
+                <button id="save-rating-draft" type="button">另存新草稿</button>
+              </div>
+              <label for="rating-topic">評分題目（1 到 5 分）</label>
+              <textarea id="rating-topic" maxlength="240" rows="2" required placeholder="例如：對剛才概念的掌握程度？"></textarea>
+              <div class="rating-label-inputs">
+                <label>1 分標籤（選填）<input id="rating-low-label" type="text" maxlength="30" placeholder="例如：不太清楚"></label>
+                <label>5 分標籤（選填）<input id="rating-high-label" type="text" maxlength="30" placeholder="例如：完全理解"></label>
+              </div>
+              <button id="launch-rating" class="primary" type="submit">發布評分題</button>
+            </form>
+            <p id="rating-question" class="activity-text" hidden></p>
+            <p id="rating-status" role="status"></p>
+            <form id="rating-response" hidden>
+              <fieldset>
+                <legend>請選擇 1 到 5 分</legend>
+                <div id="rating-choices" class="rating-choices"></div>
+                <div id="rating-scale-labels" class="rating-scale-labels" hidden>
+                  <span id="rating-scale-low"></span>
+                  <span id="rating-scale-high"></span>
+                </div>
+              </fieldset>
+              <button id="send-rating" class="primary" type="submit">送出評分</button>
+            </form>
+            <div id="rating-average" class="rating-average" hidden></div>
+            <ul id="rating-results" class="poll-results rating-results" aria-label="評分分布" hidden></ul>
+            <button id="close-rating" type="button" hidden>結束並公布結果</button>
+            <button id="show-rating-result" type="button" hidden>再次公布結果</button>
+          </section>
         </section>
       </aside>
       </div>
@@ -362,6 +481,7 @@
         <h2 id="draft-library-title"></h2>
         <button id="close-draft-library" type="button" class="panel-close" aria-label="關閉草稿清單">✕</button>
       </div>
+      <div id="draft-library-tabs" class="quiz-tabs" role="tablist" aria-label="草稿題型" hidden></div>
       <div class="draft-actions">
         <button id="add-library-draft" type="button" class="primary">新增草稿</button>
         <button id="toggle-library-drafts" type="button" aria-expanded="false" hidden>查看全部</button>
@@ -386,6 +506,11 @@
           <legend>分組設定</legend>
           <label>組數 <input id="draft-group-count" type="number" min="2" max="30" required></label>
           <label>分鐘 <input id="draft-group-minutes" type="number" min="1" max="60" required></label>
+        </fieldset>
+        <fieldset id="rating-draft-settings" hidden disabled>
+          <legend>量表兩端標籤（選填）</legend>
+          <label>1 分標籤 <input id="draft-rating-low" type="text" maxlength="30" placeholder="例如：不太清楚"></label>
+          <label>5 分標籤 <input id="draft-rating-high" type="text" maxlength="30" placeholder="例如：完全理解"></label>
         </fieldset>
         <p id="activity-draft-status" role="status"></p>
         <div class="dialog-actions">
@@ -423,6 +548,65 @@
       </div>
       <p id="raised-hands-empty">目前沒有人舉手。</p>
       <ul id="raised-hands-list"></ul>
+    </dialog>
+    <dialog id="lottery-dialog" class="activity-panel teacher-dialog interact-dialog" aria-labelledby="lottery-dialog-title">
+      <div class="panel-header">
+        <h2 id="lottery-dialog-title">抽籤點名</h2>
+        <button id="close-lottery" type="button" class="panel-close" aria-label="關閉抽籤點名">✕</button>
+      </div>
+      <p id="lottery-summary" class="interact-summary" role="status"></p>
+      <label class="interact-checkbox">
+        <input id="lottery-allow-repeat" type="checkbox">
+        <span>允許重複抽出（預設不重複）</span>
+      </label>
+      <div class="dialog-actions interact-dialog-actions">
+        <button id="lottery-draw" type="button" class="primary">🎲 立即抽籤</button>
+        <button id="lottery-reset" type="button">重設名單</button>
+        <button id="lottery-dismiss" type="button" hidden>關閉全班揭曉卡</button>
+      </div>
+      <section id="lottery-current-box" class="interact-highlight-box" hidden>
+        <div>
+          <strong id="lottery-current-name"></strong>
+          <small id="lottery-current-meta"></small>
+        </div>
+        <button id="lottery-current-award" type="button" class="primary">+1 加分</button>
+      </section>
+      <p id="lottery-error" class="interact-error" role="alert" hidden></p>
+      <h3 class="interact-subhead">本堂抽籤紀錄</h3>
+      <p id="lottery-history-empty" class="interact-empty">尚未抽籤。</p>
+      <ul id="lottery-history-list" class="interact-list"></ul>
+    </dialog>
+    <dialog id="buzzer-dialog" class="activity-panel teacher-dialog interact-dialog" aria-labelledby="buzzer-dialog-title">
+      <div class="panel-header">
+        <h2 id="buzzer-dialog-title">限時搶答</h2>
+        <button id="close-buzzer" type="button" class="panel-close" aria-label="關閉限時搶答">✕</button>
+      </div>
+      <p id="buzzer-dialog-status" class="interact-summary" role="status"></p>
+      <form id="buzzer-form" class="interact-form">
+        <label for="buzzer-prompt">搶答題目（選填）</label>
+        <input id="buzzer-prompt" type="text" maxlength="120" placeholder="例如：請舉出一個古典制約的例子">
+        <div class="dialog-actions interact-dialog-actions">
+          <button id="buzzer-open" type="submit" class="primary">開始搶答</button>
+          <button id="buzzer-close" type="button" hidden>結束搶答</button>
+          <button id="buzzer-clear" type="button" hidden>清除畫面</button>
+        </div>
+      </form>
+      <p id="buzzer-error" class="interact-error" role="alert" hidden></p>
+      <h3 class="interact-subhead">搶答順序（伺服器時間判定，最多前 3 名）</h3>
+      <p id="buzzer-dialog-empty" class="interact-empty">目前尚無搶答紀錄。</p>
+      <ol id="buzzer-dialog-list" class="interact-list"></ol>
+    </dialog>
+    <dialog id="points-dialog" class="activity-panel teacher-dialog interact-dialog" aria-labelledby="points-dialog-title">
+      <div class="panel-header">
+        <h2 id="points-dialog-title">課堂加分</h2>
+        <button id="close-points" type="button" class="panel-close" aria-label="關閉課堂加分">✕</button>
+      </div>
+      <p class="interact-privacy-note">僅教師可見全班分數與課後紀錄；學生端只在被加分時收到個人提示，不公開排行榜。</p>
+      <p id="points-summary" class="interact-summary" role="status"></p>
+      <input id="points-search" type="search" placeholder="搜尋學生姓名" aria-label="搜尋學生姓名">
+      <p id="points-error" class="interact-error" role="alert" hidden></p>
+      <p id="points-empty" class="interact-empty" hidden></p>
+      <ul id="points-list" class="interact-list points-list"></ul>
     </dialog>
     <dialog id="breakout-dialog" aria-labelledby="breakout-dialog-title">
       <div class="breakout-heading">

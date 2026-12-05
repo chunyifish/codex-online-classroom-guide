@@ -31,6 +31,7 @@ const TRACK_LIMIT = 6;
 const CLASS_TTL = 12 * 60 * 60 * 1000;
 const CHAT_LIMIT = 100;
 const CAPTION_PREVIEW_INTERVAL_MS = 1400;
+export const CLIENT_BUILD = 'interact-v2-w3';
 const reactions = new Set(['love', 'like', 'celebrate', 'clap', 'laugh', 'surprise', 'sad', 'think', 'disagree']);
 
 function randomBase64Url(byteLength) {
@@ -58,6 +59,7 @@ function jsonResponse(status, data) {
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
+      'X-Classroom-Build': CLIENT_BUILD,
     },
   });
 }
@@ -102,6 +104,7 @@ export class ClassroomHub {
         sharePublished: Boolean(sfuSharePublish?.sessionId),
         sharePub: sfuShareVersion ?? 0,
         ...(identity && { handRaisedAt: handRaisedAt ?? null }),
+        ...(identity && !identity.teacher && identity.studentId && { studentId: identity.studentId }),
       })),
     };
   }
@@ -225,7 +228,7 @@ export class ClassroomHub {
 
   classroomSnapshot(member) {
     const { room, identity } = member;
-    const { title, poll, wordCloud, pinnedAnnouncement, version, activityResult } = room.lesson;
+    const { title, poll, wordCloud, shortAnswer, rating, pinnedAnnouncement, version, activityResult } = room.lesson;
     const captionsRefinementEnabled = Boolean(typeof this.env.GEMINI_API_KEY === 'string' && this.env.GEMINI_API_KEY.trim());
     const snapshot = {
       type: 'classroom',
@@ -234,6 +237,8 @@ export class ClassroomHub {
       version,
       survey: null,
       wordCloud: null,
+      shortAnswer: null,
+      rating: null,
       activityResult: activityResult ?? null,
       pinnedAnnouncement: pinnedAnnouncement ?? null,
       attachmentsEnabled: Boolean(this.env.CHAT_ATTACHMENTS),
@@ -257,7 +262,257 @@ export class ClassroomHub {
         snapshot.survey.participants = poll.participants ?? this.activityAttendance(room, votes.keys());
       }
     }
+    if (shortAnswer) {
+      const { id, question, open, answers, submissions } = shortAnswer;
+      snapshot.shortAnswer = { id, question, open, submitted: submissions.has(identity) };
+      if (identity.teacher || !open) {
+        snapshot.shortAnswer.answers = [...answers];
+        snapshot.shortAnswer.participants = shortAnswer.participants ?? this.activityAttendance(room, submissions);
+      }
+    }
+    if (rating) {
+      const { id, question, lowLabel, highLabel, open, counts, votes } = rating;
+      snapshot.rating = { id, question, lowLabel, highLabel, open, score: votes.get(identity) ?? null };
+      if (identity.teacher || !open) {
+        snapshot.rating.counts = [...counts];
+        snapshot.rating.participants = rating.participants ?? this.activityAttendance(room, votes.keys());
+      }
+    }
+    snapshot.interact = this.interactSnapshot(member);
     return snapshot;
+  }
+
+  ensureInteractState(lesson) {
+    lesson.lottery ??= { round: 0, pickedIds: new Set(), current: null, history: [] };
+    lesson.points ??= new Map();
+    if (!Object.hasOwn(lesson, 'buzzer')) lesson.buzzer = null;
+    return lesson;
+  }
+
+  interactSnapshot(member) {
+    const { room, identity } = member;
+    const lesson = this.ensureInteractState(room.lesson);
+    const lottery = lesson.lottery;
+    const currentDraw = lottery.current ? {
+      ...lottery.current,
+      isSelf: !identity.teacher && lottery.current.studentId === identity.studentId,
+    } : null;
+    const buzzer = lesson.buzzer ? {
+      id: lesson.buzzer.id,
+      prompt: lesson.buzzer.prompt,
+      open: lesson.buzzer.open,
+      openedAt: lesson.buzzer.openedAt,
+      closedAt: lesson.buzzer.closedAt,
+      maxEntries: 3,
+      entries: lesson.buzzer.entries.map(entry => ({
+        ...entry,
+        isSelf: !identity.teacher && entry.studentId === identity.studentId,
+      })),
+      buzzed: !identity.teacher && lesson.buzzer.buzzedIds.has(identity.studentId),
+    } : null;
+    const result = {
+      lottery: identity.teacher ? {
+        current: currentDraw,
+        pickedIds: [...lottery.pickedIds],
+        history: lottery.history.slice(-20),
+      } : {
+        current: currentDraw,
+      },
+      buzzer,
+    };
+    if (identity.teacher) {
+      const students = [];
+      for (const person of lesson.identities.values()) {
+        if (person.teacher || !person.studentId) continue;
+        const record = lesson.points.get(person.studentId);
+        students.push({
+          studentId: person.studentId,
+          name: person.name,
+          online: Boolean(person.connection),
+          score: record?.score ?? 0,
+          handRaised: Boolean(person.connection?.handRaisedAt),
+        });
+      }
+      students.sort((a, b) => Number(b.online) - Number(a.online) || b.score - a.score || a.name.localeCompare(b.name, 'zh-TW'));
+      result.points = { students };
+    } else {
+      const own = identity.studentId ? lesson.points.get(identity.studentId) : null;
+      result.selfPoints = {
+        score: own?.score ?? 0,
+        lastAward: own?.events.length ? own.events[own.events.length - 1] : null,
+      };
+    }
+    return result;
+  }
+
+  archivePoints(room) {
+    const lesson = this.ensureInteractState(room.lesson);
+    const students = [...lesson.points.values()].map(({ studentId, name, score, events }) => ({
+      studentId, name, score, events,
+    }));
+    saveActivity(this.sql, room.id, 'points', {
+      id: 'points',
+      updatedAt: Date.now(),
+      students,
+    });
+  }
+
+  handleInteract(member, data) {
+    const { room, identity } = member;
+    const lesson = this.ensureInteractState(room.lesson);
+    const { tool, action } = data;
+    if (tool === 'sync') {
+      return jsonResponse(200, this.classroomSnapshot(member));
+    }
+    if (tool === 'lottery') {
+      if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以操作抽籤點名。' });
+      if (lesson.breakout) return jsonResponse(409, { error: '請先召回全班，再進行抽籤點名。' });
+      const lottery = lesson.lottery;
+      if (action === 'draw') {
+        const allowRepeat = data.allowRepeat === true;
+        const onlineStudents = [...room.members].filter(person => !person.identity.teacher && person.identity.studentId);
+        if (!onlineStudents.length) return jsonResponse(409, { error: '目前沒有在線學生可供抽籤。' });
+        const pool = allowRepeat
+          ? onlineStudents
+          : onlineStudents.filter(person => !lottery.pickedIds.has(person.identity.studentId));
+        if (!pool.length) {
+          return jsonResponse(409, { error: '所有在線學生皆已抽過，請先按「重設名單」再抽。' });
+        }
+        const chosen = pool[randomInt(pool.length)];
+        lottery.pickedIds.add(chosen.identity.studentId);
+        lottery.round++;
+        const remaining = onlineStudents.filter(person => !lottery.pickedIds.has(person.identity.studentId)).length;
+        const entry = {
+          id: crypto.randomUUID(),
+          studentId: chosen.identity.studentId,
+          name: chosen.identity.name,
+          drawnAt: Date.now(),
+          round: lottery.round,
+          remaining,
+          totalEligible: onlineStudents.length,
+        };
+        lottery.current = entry;
+        lottery.history.push(entry);
+        if (lottery.history.length > 50) lottery.history.shift();
+        lesson.version++;
+        this.updateClassroom(room);
+        return jsonResponse(200, this.classroomSnapshot(member));
+      }
+      if (action === 'reset') {
+        lottery.pickedIds.clear();
+        lottery.current = null;
+        lesson.version++;
+        this.updateClassroom(room);
+        return jsonResponse(200, this.classroomSnapshot(member));
+      }
+      if (action === 'dismiss') {
+        lottery.current = null;
+        lesson.version++;
+        this.updateClassroom(room);
+        return jsonResponse(200, this.classroomSnapshot(member));
+      }
+      return jsonResponse(400, { error: '不支援這個抽籤操作。' });
+    }
+    if (tool === 'buzzer') {
+      if (lesson.breakout) return jsonResponse(409, { error: '請先召回全班，再進行搶答。' });
+      if (action === 'buzz') {
+        if (identity.teacher) return jsonResponse(403, { error: '請由學生按下搶答。' });
+        const buzzer = lesson.buzzer;
+        if (!buzzer || data.id !== buzzer.id) return jsonResponse(409, { error: '這一輪搶答已更新。' });
+        if (buzzer.buzzedIds.has(identity.studentId)) return jsonResponse(200, this.classroomSnapshot(member));
+        if (!buzzer.open) return jsonResponse(409, { error: '本輪搶答已結束。' });
+        const at = Date.now();
+        buzzer.buzzedIds.add(identity.studentId);
+        buzzer.entries.push({
+          studentId: identity.studentId,
+          name: identity.name,
+          at,
+          rank: buzzer.entries.length + 1,
+        });
+        if (buzzer.entries.length >= 3) {
+          buzzer.open = false;
+          buzzer.closedAt = at;
+        }
+        lesson.version++;
+        this.updateClassroom(room);
+        return jsonResponse(200, this.classroomSnapshot(member));
+      }
+      if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以管理搶答。' });
+      if (action === 'open') {
+        const prompt = typeof data.prompt === 'string' ? data.prompt.trim() : '';
+        if (prompt.length > 120) return jsonResponse(400, { error: '搶答題目最多 120 字。' });
+        lesson.buzzer = {
+          id: crypto.randomUUID(),
+          prompt,
+          open: true,
+          openedAt: Date.now(),
+          closedAt: null,
+          entries: [],
+          buzzedIds: new Set(),
+        };
+        lesson.version++;
+        this.updateClassroom(room);
+        return jsonResponse(200, this.classroomSnapshot(member));
+      }
+      if (action === 'close') {
+        if (!lesson.buzzer) return jsonResponse(409, { error: '目前沒有進行中的搶答。' });
+        lesson.buzzer.open = false;
+        lesson.buzzer.closedAt = Date.now();
+        lesson.version++;
+        this.updateClassroom(room);
+        return jsonResponse(200, this.classroomSnapshot(member));
+      }
+      if (action === 'clear') {
+        lesson.buzzer = null;
+        lesson.version++;
+        this.updateClassroom(room);
+        return jsonResponse(200, this.classroomSnapshot(member));
+      }
+      return jsonResponse(400, { error: '不支援這個搶答操作。' });
+    }
+    if (tool === 'points') {
+      if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以紀錄課堂加分。' });
+      if (action !== 'adjust') return jsonResponse(400, { error: '不支援這個加分操作。' });
+      const studentId = typeof data.studentId === 'string' ? data.studentId.trim() : '';
+      const delta = data.delta;
+      const note = typeof data.note === 'string' ? data.note.trim() : '';
+      if (!studentId || !Number.isInteger(delta) || delta === 0 || delta < -5 || delta > 5 || note.length > 60) {
+        return jsonResponse(400, { error: '請確認加分對象、加減分數（-5 到 +5）與備註內容。' });
+      }
+      let targetIdentity = null;
+      for (const person of lesson.identities.values()) {
+        if (!person.teacher && person.studentId === studentId) {
+          targetIdentity = person;
+          break;
+        }
+      }
+      if (!targetIdentity) return jsonResponse(404, { error: '找不到這位學生。' });
+      const current = lesson.points.get(studentId) ?? {
+        studentId,
+        name: targetIdentity.name,
+        score: 0,
+        events: [],
+      };
+      const nextScore = current.score + delta;
+      if (nextScore < 0) return jsonResponse(409, { error: '該學生目前分數已為 0 分，無法再扣分。' });
+      current.name = targetIdentity.name;
+      current.score = nextScore;
+      current.events.push({
+        id: crypto.randomUUID(),
+        delta,
+        note,
+        at: Date.now(),
+      });
+      lesson.points.set(studentId, current);
+      this.archivePoints(room);
+      lesson.version++;
+      const recipients = [...room.members].filter(person =>
+        person.identity.teacher || person.identity === targetIdentity,
+      );
+      this.updateClassroom(room, recipients);
+      return jsonResponse(200, this.classroomSnapshot(member));
+    }
+    return jsonResponse(400, { error: '不支援這個課堂互動工具。' });
   }
 
   updateClassroom(room, recipients = room.members) {
@@ -276,7 +531,8 @@ export class ClassroomHub {
   }
 
   updateActivityAttendance(room) {
-    if (!room.lesson.poll?.open && !room.lesson.wordCloud?.open) return;
+    const { poll, wordCloud, shortAnswer, rating } = room.lesson;
+    if (!poll?.open && !wordCloud?.open && !shortAnswer?.open && !rating?.open) return;
     room.lesson.version++;
     this.updateClassroom(room, [...room.members].filter(({ identity }) => identity.teacher));
   }
@@ -285,6 +541,8 @@ export class ClassroomHub {
     if (lesson.breakout) return '請先召回全班，再發布課堂活動。';
     if (lesson.poll?.open) return '請先結束目前的調查。';
     if (lesson.wordCloud?.open) return '請先結束目前的文字雲。';
+    if (lesson.shortAnswer?.open) return '請先結束目前的簡答題。';
+    if (lesson.rating?.open) return '請先結束目前的量表評分。';
     return null;
   }
 
@@ -300,6 +558,16 @@ export class ClassroomHub {
   archiveWordCloud(room) {
     const { id, question, words, open } = room.lesson.wordCloud;
     saveActivity(this.sql, room.id, 'word-cloud', { id, question, words: [...words.values()], open });
+  }
+
+  archiveShortAnswer(room) {
+    const { id, question, answers, open, participants } = room.lesson.shortAnswer;
+    saveActivity(this.sql, room.id, 'short-answer', { id, question, answers, open, participants });
+  }
+
+  archiveRating(room) {
+    const { id, question, lowLabel, highLabel, counts, open, participants } = room.lesson.rating;
+    saveActivity(this.sql, room.id, 'rating', { id, question, lowLabel, highLabel, counts, open, participants });
   }
 
   archiveBreakout(room) {
@@ -439,7 +707,7 @@ export class ClassroomHub {
     if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以管理分組。' });
     if (action === 'start') {
       if (round) return jsonResponse(409, { error: '已有一輪分組進行中。' });
-      if (lesson.poll?.open || lesson.wordCloud?.open) {
+      if (lesson.poll?.open || lesson.wordCloud?.open || lesson.shortAnswer?.open || lesson.rating?.open) {
         return jsonResponse(409, { error: '請先結束目前的課堂活動，再開始分組。' });
       }
       const { count, minutes, assignments } = data;
@@ -474,6 +742,10 @@ export class ClassroomHub {
       if (new Set(newRound.assignments.values()).size !== count) {
         for (const group of newRound.groups) this.disposeClassroomMedia(group);
         return jsonResponse(400, { error: '請讓每組至少有一位學生。' });
+      }
+      if (lesson.buzzer?.open) {
+        lesson.buzzer.open = false;
+        lesson.buzzer.closedAt = Date.now();
       }
       lesson.breakout = newRound;
       this.setBreakoutDeadline(room, newRound, Date.now() + minutes * 60000);
@@ -566,6 +838,101 @@ export class ClassroomHub {
       }
     }
     this.archiveWordCloud(room);
+    lesson.version++;
+    if (data.action === 'submit') {
+      const teachers = [...room.members].filter(person => person.identity.teacher);
+      this.updateClassroom(room, teachers);
+    } else this.updateClassroom(room);
+    return jsonResponse(200, this.classroomSnapshot(member));
+  }
+
+  handleShortAnswer(member, data) {
+    const { room, identity } = member;
+    const { lesson } = room;
+    const sa = lesson.shortAnswer;
+    if (data.action === 'submit') {
+      if (identity.teacher) return jsonResponse(403, { error: '請由學生送出簡答內容。' });
+      if (!sa || data.shortAnswer !== sa.id) return jsonResponse(409, { error: '這一題簡答題已更新。' });
+      if (sa.submissions.has(identity)) return jsonResponse(200, this.classroomSnapshot(member));
+      if (!sa.open) return jsonResponse(409, { error: '已停止收集簡答。' });
+      const text = typeof data.text === 'string'
+        ? data.text.replace(/\r\n?/g, '\n').trim()
+        : '';
+      if (!text || text.length > 200 || /[\p{Cc}\p{Cf}]/u.test(text.replaceAll('\n', ' '))) {
+        return jsonResponse(400, { error: '請輸入 1 到 200 字的回答內容。' });
+      }
+      sa.submissions.add(identity);
+      sa.answers.push({ id: crypto.randomUUID(), text, at: Date.now() });
+    } else {
+      if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以操作。' });
+      if (data.action === 'publish') {
+        const error = this.activityPublicationError(lesson);
+        if (error) return jsonResponse(409, { error });
+        const question = typeof data.question === 'string' ? data.question.trim() : '';
+        if (!question || question.length > 240) return jsonResponse(400, { error: '請輸入 1 到 240 字的題目。' });
+        lesson.shortAnswer = { id: crypto.randomUUID(), question, open: true, answers: [], submissions: new Set() };
+        lesson.activityResult = null;
+      } else if (data.action === 'close' && sa?.open && data.shortAnswer === sa.id) {
+        sa.open = false;
+        sa.participants = this.activityAttendance(room, sa.submissions);
+        this.presentActivityResult(lesson, 'short-answer', sa.id);
+      } else {
+        return jsonResponse(409, { error: '目前沒有可結束的簡答題。' });
+      }
+    }
+    this.archiveShortAnswer(room);
+    lesson.version++;
+    if (data.action === 'submit') {
+      const teachers = [...room.members].filter(person => person.identity.teacher);
+      this.updateClassroom(room, teachers);
+    } else this.updateClassroom(room);
+    return jsonResponse(200, this.classroomSnapshot(member));
+  }
+
+  handleRating(member, data) {
+    const { room, identity } = member;
+    const { lesson } = room;
+    const rt = lesson.rating;
+    if (data.action === 'submit') {
+      if (identity.teacher) return jsonResponse(403, { error: '請由學生送出評分。' });
+      if (!rt || data.rating !== rt.id) return jsonResponse(409, { error: '這一題量表評分已更新。' });
+      if (rt.votes.has(identity)) return jsonResponse(200, this.classroomSnapshot(member));
+      if (!rt.open) return jsonResponse(409, { error: '已停止收集評分。' });
+      if (!Number.isInteger(data.score) || data.score < 1 || data.score > 5) {
+        return jsonResponse(400, { error: '請選擇 1 到 5 分。' });
+      }
+      rt.votes.set(identity, data.score);
+      rt.counts[data.score - 1]++;
+    } else {
+      if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以操作。' });
+      if (data.action === 'publish') {
+        const error = this.activityPublicationError(lesson);
+        if (error) return jsonResponse(409, { error });
+        const question = typeof data.question === 'string' ? data.question.trim() : '';
+        const lowLabel = typeof data.lowLabel === 'string' ? data.lowLabel.trim() : '';
+        const highLabel = typeof data.highLabel === 'string' ? data.highLabel.trim() : '';
+        if (!question || question.length > 240 || lowLabel.length > 30 || highLabel.length > 30) {
+          return jsonResponse(400, { error: '請輸入 1 到 240 字的題目，兩端標籤各最多 30 字。' });
+        }
+        lesson.rating = {
+          id: crypto.randomUUID(),
+          question,
+          lowLabel,
+          highLabel,
+          open: true,
+          counts: [0, 0, 0, 0, 0],
+          votes: new Map(),
+        };
+        lesson.activityResult = null;
+      } else if (data.action === 'close' && rt?.open && data.rating === rt.id) {
+        rt.open = false;
+        rt.participants = this.activityAttendance(room, rt.votes.keys());
+        this.presentActivityResult(lesson, 'rating', rt.id);
+      } else {
+        return jsonResponse(409, { error: '目前沒有可結束的量表評分。' });
+      }
+    }
+    this.archiveRating(room);
     lesson.version++;
     if (data.action === 'submit') {
       const teachers = [...room.members].filter(person => person.identity.teacher);
@@ -1033,6 +1400,7 @@ export class ClassroomHub {
     if (member.mediaRoom !== lesson.mainMedia && path !== '/class-end') {
       return jsonResponse(409, { error: '請回主教室使用這項功能。' });
     }
+    if (path === '/class-interact') return this.handleInteract(member, data);
     if (path === '/class-chat') {
       if (data.action === 'student-attachments') {
         if (!identity.teacher || !this.env.CHAT_ATTACHMENTS) return jsonResponse(403, { error: '只有開課教師可以設定附件。' });
@@ -1124,8 +1492,12 @@ export class ClassroomHub {
       if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以公布結果。' });
       const error = this.activityPublicationError(lesson);
       if (error) return jsonResponse(409, { error });
-      const kind = data.activity === 'word-cloud' ? 'cloud' : 'poll';
-      const activity = kind === 'cloud' ? lesson.wordCloud : lesson.poll;
+      const kindMap = {
+        'word-cloud': ['cloud', lesson.wordCloud],
+        'short-answer': ['short-answer', lesson.shortAnswer],
+        rating: ['rating', lesson.rating],
+      };
+      const [kind, activity] = kindMap[data.activity] ?? ['poll', lesson.poll];
       if (!activity || activity.id !== data.id) return jsonResponse(409, { error: '活動結果已更新。' });
       this.presentActivityResult(lesson, kind, activity.id);
       lesson.version++;
@@ -1134,6 +1506,12 @@ export class ClassroomHub {
     }
     if (path === '/class-poll' && data.activity === 'word-cloud') {
       return this.handleWordCloud(member, data);
+    }
+    if (path === '/class-poll' && data.activity === 'short-answer') {
+      return this.handleShortAnswer(member, data);
+    }
+    if (path === '/class-poll' && data.activity === 'rating') {
+      return this.handleRating(member, data);
     }
     if (!identity.teacher) return jsonResponse(403, { error: '只有開課教師可以操作。' });
     if (path === '/class-end') {
@@ -1479,7 +1857,7 @@ export class ClassroomHub {
     if (request.method === 'POST' && path === '/class-chat-file') return this.uploadAttachment(request, fixed);
     if (request.method !== 'POST' || ![
       '/enter', '/events', '/signal', '/leave', '/media', '/media-state', '/moderate',
-      '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout', '/class-caption',
+      '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-interact', '/class-end', '/class-breakout', '/class-caption',
       '/class-chat-file-read', '/class-chat-file-remove',
       '/class-history-list', '/class-history-manage',
     ].includes(path)) {
@@ -1614,7 +1992,12 @@ export class ClassroomHub {
       };
       if (room.lesson) {
         resume ??= saved ? data.resume : randomBase64Url(24);
-        const identity = saved ?? { teacher: creatingClass, name, connection: null };
+        const identity = saved ?? {
+          teacher: creatingClass,
+          name,
+          connection: null,
+          ...(!creatingClass && { studentId: crypto.randomUUID() }),
+        };
         identity.connection = member;
         room.lesson.identities.set(resume, identity);
         member.identity = identity;

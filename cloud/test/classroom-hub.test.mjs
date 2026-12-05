@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { ClassroomHub } from '../src/classroom-hub.js';
@@ -1674,4 +1675,364 @@ test('Worker 靜態路由正確提供 /qrcode.js 與 /ntputec/qrcode.js', async 
     assert.match(res.headers.get('Content-Type') ?? '', /text\/javascript/);
     assert.match(await res.text(), /encodeQrMatrix/);
   }
+});
+
+test('第 1 波：教師端進度膠囊分母隨出席與繳交即時更新，且前後端具備舉手徽章與 4 區工具選單', async t => {
+  const { call, hub } = createHarness();
+  const teacher = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '林老師', title: '進度膠囊測試課',
+  })).json;
+  t.after(() => call('/ntputec/class-end', 'POST', { token: teacher.token }));
+  const s1 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生甲' })).json;
+  const s2 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生乙' })).json;
+
+  // 1. 發布投票後，教師立即收到 participants = 2、counts = [0, 0]
+  const launched = (await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, action: 'publish', question: '今天聽得清楚嗎？', options: ['清楚', '需要重講'],
+  })).json;
+  assert.equal(launched.survey.open, true);
+  assert.equal(launched.survey.participants, 2);
+  assert.deepEqual(launched.survey.counts, [0, 0]);
+
+  // 清空初始事件，驗證學生投票後教師即時收到已繳交 1 / 2
+  await call('/ntputec/events', 'POST', { token: teacher.token });
+  await call('/ntputec/class-vote', 'POST', { token: s1.token, poll: launched.survey.id, choice: 0 });
+  const afterVote1 = (await call('/ntputec/events', 'POST', { token: teacher.token })).json.events
+    .find(event => event.type === 'classroom');
+  assert.equal(afterVote1.survey.participants, 2);
+  assert.deepEqual(afterVote1.survey.counts, [1, 0]);
+
+  // 學生丙中途入班，分母即時變成 3
+  const s3 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生丙' })).json;
+  const afterJoin = (await call('/ntputec/events', 'POST', { token: teacher.token })).json.events
+    .find(event => event.type === 'classroom');
+  assert.equal(afterJoin.survey.participants, 3);
+  assert.deepEqual(afterJoin.survey.counts, [1, 0]);
+
+  // 學生甲與學生丙都完成投票並關閉投票
+  await call('/ntputec/class-vote', 'POST', { token: s3.token, poll: launched.survey.id, choice: 1 });
+  const closed = (await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, action: 'close', poll: launched.survey.id,
+  })).json;
+  assert.equal(closed.survey.open, false);
+  assert.equal(closed.survey.participants, 3);
+  assert.deepEqual(closed.survey.counts, [1, 1]);
+
+  // 2. 舉手名單資料在 roster 內正確記錄 handRaisedAt 並可由教師放下
+  const hand1 = await call('/ntputec/media-state', 'POST', {
+    token: s1.token, mediaEpoch: s1.classroom.breakout.mediaEpoch, action: 'hand', raised: true,
+  });
+  const hand2 = await call('/ntputec/media-state', 'POST', {
+    token: s2.token, mediaEpoch: s2.classroom.breakout.mediaEpoch, action: 'hand', raised: true,
+  });
+  assert.equal(hand1.status, 200);
+  assert.equal(hand2.status, 200);
+  const room = hub.rooms.get(teacher.room);
+  const raisedBefore = hub.roster(room.lesson.mainMedia).participants.filter(person => person.handRaisedAt);
+  assert.equal(raisedBefore.length, 2);
+  const lowered = await call('/ntputec/media-state', 'POST', {
+    token: teacher.token, mediaEpoch: teacher.classroom.breakout.mediaEpoch,
+    action: 'hand', target: raisedBefore[0].id, raised: false,
+  });
+  assert.equal(lowered.status, 200);
+  const raisedAfter = hub.roster(room.lesson.mainMedia).participants.filter(person => person.handRaisedAt);
+  assert.equal(raisedAfter.length, 1);
+
+  // 3. 檢查共用與雲端前端檔案已同步具備進度膠囊、舉手膠囊與 4 分區選單
+  const [html, appJs, classroomJs, cloudGroupJs, localGroupJs, styleCss] = await Promise.all([
+    readFile(new URL('../public/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../public/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../public/classroom.js', import.meta.url), 'utf8'),
+    readFile(new URL('../public/group.js', import.meta.url), 'utf8'),
+    readFile(new URL('../../public/group.js', import.meta.url), 'utf8'),
+    readFile(new URL('../public/style.css', import.meta.url), 'utf8'),
+  ]);
+  for (const id of ['live-status-dock', 'activity-progress-capsule', 'activity-progress-action', 'raised-hands-capsule']) {
+    assert.ok(html.includes(`id="${id}"`), `index.html 應包含 #${id}`);
+  }
+  assert.match(appJs, /\['互動出題',\s*\['show-quiz'\]\]/);
+  assert.match(classroomJs, /renderActivityCapsule/);
+  assert.match(cloudGroupJs, /raised-hands-capsule/);
+  assert.match(localGroupJs, /raised-hands-capsule/);
+  assert.match(styleCss, /#light-tools\[data-hands\]::after/);
+});
+
+test('第 2 波：抽籤不重複／重設、搶答伺服器判時前 3 名、低調加分隱私隔離與課堂紀錄持久化', async t => {
+  const { call, storage } = createHarness();
+  const teacher = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '周老師', title: '第 2 波互動課',
+  })).json;
+  t.after(async () => {
+    await call('/ntputec/class-end', 'POST', { token: teacher.token }).catch(() => {});
+  });
+  const s1 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生甲' })).json;
+  const s2 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生乙' })).json;
+  const s3 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生丙' })).json;
+  const s4 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生丁' })).json;
+
+  // 學生不能操作抽籤、開搶答或加分
+  assert.equal((await call('/ntputec/class-interact', 'POST', { token: s1.token, tool: 'lottery', action: 'draw' })).status, 403);
+  assert.equal((await call('/ntputec/class-interact', 'POST', { token: s1.token, tool: 'buzzer', action: 'open' })).status, 403);
+  assert.equal((await call('/ntputec/class-interact', 'POST', { token: s1.token, tool: 'points', action: 'adjust', studentId: 'x', delta: 1 })).status, 403);
+
+  // 1. 抽籤點名：4 人不重複抽出 4 次後第 5 次回 409，重設後可再抽
+  const drawnIds = new Set();
+  for (let i = 0; i < 4; i++) {
+    const draw = await call('/ntputec/class-interact', 'POST', {
+      token: teacher.token, tool: 'lottery', action: 'draw', allowRepeat: false,
+    });
+    assert.equal(draw.status, 200);
+    const current = draw.json.interact.lottery.current;
+    assert.ok(current.studentId);
+    assert.equal(drawnIds.has(current.studentId), false, '不重複抽籤不可抽到同一位學生');
+    drawnIds.add(current.studentId);
+  }
+  const exhausted = await call('/ntputec/class-interact', 'POST', {
+    token: teacher.token, tool: 'lottery', action: 'draw', allowRepeat: false,
+  });
+  assert.equal(exhausted.status, 409);
+
+  // 允許重複時可直接抽出，重設與關閉揭曉卡皆生效
+  const repeatDraw = await call('/ntputec/class-interact', 'POST', {
+    token: teacher.token, tool: 'lottery', action: 'draw', allowRepeat: true,
+  });
+  assert.equal(repeatDraw.status, 200);
+  const dismissed = await call('/ntputec/class-interact', 'POST', {
+    token: teacher.token, tool: 'lottery', action: 'dismiss',
+  });
+  assert.equal(dismissed.json.interact.lottery.current, null);
+  const reset = await call('/ntputec/class-interact', 'POST', {
+    token: teacher.token, tool: 'lottery', action: 'reset',
+  });
+  assert.deepEqual(reset.json.interact.lottery.pickedIds, []);
+
+  // 2. 限時搶答：伺服器依接收順序紀錄前 3 名並自動鎖定，第 4 名回 409
+  const opened = await call('/ntputec/class-interact', 'POST', {
+    token: teacher.token, tool: 'buzzer', action: 'open', prompt: '請說出操作制約的代表人物',
+  });
+  assert.equal(opened.status, 200);
+  const buzzerId = opened.json.interact.buzzer.id;
+  assert.equal(opened.json.interact.buzzer.open, true);
+
+  // 教師不可按搶答
+  assert.equal((await call('/ntputec/class-interact', 'POST', {
+    token: teacher.token, tool: 'buzzer', action: 'buzz', id: buzzerId,
+  })).status, 403);
+
+  const b1 = await call('/ntputec/class-interact', 'POST', { token: s2.token, tool: 'buzzer', action: 'buzz', id: buzzerId });
+  assert.equal(b1.status, 200);
+  assert.equal(b1.json.interact.buzzer.entries[0].name, '學生乙');
+  assert.equal(b1.json.interact.buzzer.entries[0].rank, 1);
+  assert.equal(b1.json.interact.buzzer.entries[0].isSelf, true);
+  // 重複送出具備冪等性
+  const b1Dup = await call('/ntputec/class-interact', 'POST', { token: s2.token, tool: 'buzzer', action: 'buzz', id: buzzerId });
+  assert.equal(b1Dup.status, 200);
+  assert.equal(b1Dup.json.interact.buzzer.entries.length, 1);
+
+  await call('/ntputec/class-interact', 'POST', { token: s1.token, tool: 'buzzer', action: 'buzz', id: buzzerId });
+  const b3 = await call('/ntputec/class-interact', 'POST', { token: s3.token, tool: 'buzzer', action: 'buzz', id: buzzerId });
+  assert.equal(b3.status, 200);
+  assert.equal(b3.json.interact.buzzer.open, false, '滿 3 名自動結束搶答');
+  assert.deepEqual(b3.json.interact.buzzer.entries.map(e => e.name), ['學生乙', '學生甲', '學生丙']);
+
+  const b4 = await call('/ntputec/class-interact', 'POST', { token: s4.token, tool: 'buzzer', action: 'buzz', id: buzzerId });
+  assert.equal(b4.status, 409);
+
+  // 3. 課堂加分：低調隱私隔離（學生看不到他人的分數）＋ SQLite 持久化與清理
+  const synced = (await call('/ntputec/class-interact', 'POST', { token: teacher.token, tool: 'sync' })).json;
+  const studentA = synced.interact.points.students.find(s => s.name === '學生乙');
+  assert.ok(studentA?.studentId);
+  // 0 分時不可再扣分
+  assert.equal((await call('/ntputec/class-interact', 'POST', {
+    token: teacher.token, tool: 'points', action: 'adjust', studentId: studentA.studentId, delta: -1,
+  })).status, 409);
+
+  // 清空學生事件以驗證點對點推播隱私
+  await call('/ntputec/events', 'POST', { token: s2.token });
+  await call('/ntputec/events', 'POST', { token: s1.token });
+
+  const plus1 = await call('/ntputec/class-interact', 'POST', {
+    token: teacher.token, tool: 'points', action: 'adjust', studentId: studentA.studentId, delta: 1, note: '搶答成功',
+  });
+  assert.equal(plus1.status, 200);
+  assert.equal(plus1.json.interact.points.students.find(s => s.studentId === studentA.studentId).score, 1);
+  await call('/ntputec/class-interact', 'POST', {
+    token: teacher.token, tool: 'points', action: 'adjust', studentId: studentA.studentId, delta: 1, note: '補充完整',
+  });
+  await call('/ntputec/class-interact', 'POST', {
+    token: teacher.token, tool: 'points', action: 'adjust', studentId: studentA.studentId, delta: -1, note: '分數更正',
+  });
+
+  // 被加分學生收到個人 selfPoints，且快照不含他人分數
+  const s2Snap = (await call('/ntputec/class-interact', 'POST', { token: s2.token, tool: 'sync' })).json;
+  assert.equal(s2Snap.interact.points, undefined);
+  assert.equal(s2Snap.interact.selfPoints.score, 1);
+  assert.equal(s2Snap.interact.selfPoints.lastAward.delta, -1);
+
+  // 其他學生快照看不到他人分數，自己仍為 0
+  const s1Snap = (await call('/ntputec/class-interact', 'POST', { token: s1.token, tool: 'sync' })).json;
+  assert.equal(s1Snap.interact.points, undefined);
+  assert.equal(s1Snap.interact.selfPoints.score, 0);
+
+  // 結課後課堂紀錄保留 points 活動，永久刪除時一併清除
+  await call('/ntputec/class-end', 'POST', { token: teacher.token });
+  const history = await call('/ntputec/class-chat-export', 'POST', {
+    room: teacher.room, resume: teacher.resume, scope: 'history',
+  });
+  assert.equal(history.status, 200);
+  const pointsActivity = history.json.activities.find(item => item.kind === 'points');
+  assert.ok(pointsActivity, '課堂紀錄應包含 points 活動');
+  assert.equal(pointsActivity.students.length, 1);
+  assert.equal(pointsActivity.students[0].name, '學生乙');
+  assert.equal(pointsActivity.students[0].score, 1);
+  assert.equal(pointsActivity.students[0].events.length, 3);
+
+  await call('/ntputec/class-history-manage', 'POST', { room: teacher.room, resume: teacher.resume, action: 'trash' });
+  const purged = await call('/ntputec/class-history-manage', 'POST', {
+    room: teacher.room, resume: teacher.resume, action: 'purge', confirm: true,
+  });
+  assert.equal(purged.json.deleted, true);
+  assert.deepEqual(storage.sql.exec('SELECT id FROM classroom_activities WHERE room = ?', teacher.room).toArray(), []);
+
+  // 驗證 Worker 靜態路由支援 /interact-tools.js
+  const assetEnv = {
+    ASSETS: {
+      async fetch(request) {
+        if (new URL(request.url).pathname === '/interact-tools.js') {
+          return new Response('export function interactTools() {}', { status: 200 });
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+    },
+  };
+  for (const path of ['/interact-tools.js', '/ntputec/interact-tools.js']) {
+    const res = await worker.fetch(new Request(`https://example.workers.dev${path}`), assetEnv);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('Content-Type') ?? '', /text\/javascript/);
+  }
+});
+
+test('第 3 波：簡答題與量表評分具備活動互斥、匿名作答與公布、課後紀錄保存與永久刪除', async t => {
+  const { call, storage } = createHarness();
+  const teacher = (await call('/ntputec/enter', 'POST', {
+    fixedTeacher: true, teacherCode: 'secret-pass', name: '吳老師', title: '第 3 波多題型課',
+  })).json;
+  t.after(async () => {
+    await call('/ntputec/class-end', 'POST', { token: teacher.token }).catch(() => {});
+  });
+  const s1 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生甲' })).json;
+  const s2 = (await call('/ntputec/enter', 'POST', { room: teacher.room, name: '學生乙' })).json;
+
+  // 1. 簡答題：發布、互斥、驗證長度、匿名收集與關閉公布
+  const saPub = await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, activity: 'short-answer', action: 'publish', question: '請簡述今天印象最深的概念？',
+  });
+  assert.equal(saPub.status, 200);
+  const saId = saPub.json.shortAnswer.id;
+  assert.equal(saPub.json.shortAnswer.open, true);
+  assert.equal(saPub.json.shortAnswer.participants, 2);
+
+  // 進行中互斥保護：不能同時發布投票、文字雲、評分或分組
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, action: 'publish', question: '互斥投票', options: ['A', 'B'],
+  })).status, 409);
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, activity: 'rating', action: 'publish', question: '互斥評分',
+  })).status, 409);
+  assert.equal((await call('/ntputec/class-breakout', 'POST', {
+    token: teacher.token, action: 'start', count: 2, minutes: 5, text: '互斥分組',
+    assignments: [[s1.id, 1], [s2.id, 2]],
+  })).status, 409);
+
+  // 長度檢查與權限檢查
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, activity: 'short-answer', action: 'submit', shortAnswer: saId, text: '老師不可作答',
+  })).status, 403);
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: s1.token, activity: 'short-answer', action: 'submit', shortAnswer: saId, text: '字'.repeat(201),
+  })).status, 400);
+
+  // 學生作答（含冪等重送），進行中學生快照不洩漏他人回答
+  const saSub1 = await call('/ntputec/class-poll', 'POST', {
+    token: s1.token, activity: 'short-answer', action: 'submit', shortAnswer: saId, text: '鷹架理論強調近側發展區。',
+  });
+  assert.equal(saSub1.status, 200);
+  assert.equal(saSub1.json.shortAnswer.submitted, true);
+  assert.equal(saSub1.json.shortAnswer.answers, undefined);
+  const saSub1Dup = await call('/ntputec/class-poll', 'POST', {
+    token: s1.token, activity: 'short-answer', action: 'submit', shortAnswer: saId, text: '重複送出應忽略',
+  });
+  assert.equal(saSub1Dup.status, 200);
+  await call('/ntputec/class-poll', 'POST', {
+    token: s2.token, activity: 'short-answer', action: 'submit', shortAnswer: saId, text: '學習遷移需要真實情境練習。',
+  });
+
+  // 教師結束並公布結果：匿名卡片不含學生姓名，並設定 activityResult
+  const saClosed = await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, activity: 'short-answer', action: 'close', shortAnswer: saId,
+  });
+  assert.equal(saClosed.status, 200);
+  assert.equal(saClosed.json.shortAnswer.open, false);
+  assert.equal(saClosed.json.shortAnswer.answers.length, 2);
+  assert.equal('name' in saClosed.json.shortAnswer.answers[0], false);
+  assert.equal(saClosed.json.activityResult.kind, 'short-answer');
+
+  // 再次公布結果
+  const saAgain = await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, activity: 'short-answer', action: 'show-result', id: saId,
+  });
+  assert.equal(saAgain.status, 200);
+  assert.equal(saAgain.json.activityResult.kind, 'short-answer');
+
+  // 2. 量表評分（1-5 分＋兩端標籤）
+  const rtPub = await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, activity: 'rating', action: 'publish',
+    question: '對剛才單元的掌握程度？', lowLabel: '不太熟悉', highLabel: '非常熟悉',
+  });
+  assert.equal(rtPub.status, 200);
+  const rtId = rtPub.json.rating.id;
+  assert.equal(rtPub.json.rating.lowLabel, '不太熟悉');
+  assert.equal(rtPub.json.rating.highLabel, '非常熟悉');
+
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: s1.token, activity: 'rating', action: 'submit', rating: rtId, score: 6,
+  })).status, 400);
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: s1.token, activity: 'rating', action: 'submit', rating: rtId, score: 5,
+  })).status, 200);
+  assert.equal((await call('/ntputec/class-poll', 'POST', {
+    token: s2.token, activity: 'rating', action: 'submit', rating: rtId, score: 3,
+  })).status, 200);
+
+  const rtClosed = await call('/ntputec/class-poll', 'POST', {
+    token: teacher.token, activity: 'rating', action: 'close', rating: rtId,
+  });
+  assert.equal(rtClosed.status, 200);
+  assert.equal(rtClosed.json.rating.open, false);
+  assert.deepEqual(rtClosed.json.rating.counts, [0, 0, 1, 0, 1]);
+  assert.equal(rtClosed.json.activityResult.kind, 'rating');
+
+  // 3. 結課紀錄保存與垃圾桶永久刪除
+  await call('/ntputec/class-end', 'POST', { token: teacher.token });
+  const history = await call('/ntputec/class-chat-export', 'POST', {
+    room: teacher.room, resume: teacher.resume, scope: 'history',
+  });
+  assert.equal(history.status, 200);
+  const saHist = history.json.activities.find(item => item.kind === 'short-answer');
+  const rtHist = history.json.activities.find(item => item.kind === 'rating');
+  assert.equal(saHist.answers.length, 2);
+  assert.deepEqual(rtHist.counts, [0, 0, 1, 0, 1]);
+  assert.equal(rtHist.highLabel, '非常熟悉');
+
+  await call('/ntputec/class-history-manage', 'POST', { room: teacher.room, resume: teacher.resume, action: 'trash' });
+  const purged = await call('/ntputec/class-history-manage', 'POST', {
+    room: teacher.room, resume: teacher.resume, action: 'purge', confirm: true,
+  });
+  assert.equal(purged.json.deleted, true);
+  assert.deepEqual(storage.sql.exec('SELECT id FROM classroom_activities WHERE room = ?', teacher.room).toArray(), []);
+
+  // 空堂 /fixed-class 維持 {} 主體並附帶 X-Classroom-Build 標頭供等候頁自動更新偵測
+  const emptyFixed = await call('/ntputec/fixed-class');
+  assert.equal(emptyFixed.status, 200);
+  assert.deepEqual(emptyFixed.json, {});
 });

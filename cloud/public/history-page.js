@@ -10,7 +10,8 @@ const time = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 
 const day = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: zone });
 const tabs = [...view['lesson-tabs'].querySelectorAll('button')];
 const categories = {
-  messages: '留言', poll: '投票', 'word-cloud': '文字雲', breakout: '分組討論', attachments: '附件', captions: '字幕逐字稿',
+  messages: '留言', poll: '投票', 'word-cloud': '文字雲', 'short-answer': '簡答題', rating: '量表評分',
+  breakout: '分組討論', points: '課堂加分', attachments: '附件', captions: '字幕逐字稿',
 };
 const captionLanguages = [
   ['all', '全部語言'],
@@ -353,6 +354,57 @@ function showActivity(container, kind) {
       result.append(words.length ? cloud : element('p', '尚無關鍵詞。'), list,
         action('下載詞頻 CSV', () => exportCsv('文字雲詞頻.csv', [['題目', item.question], ['關鍵詞', '次數'],
           ...words.map(word => [word.text, word.count])])));
+    } else if (kind === 'short-answer') {
+      const answers = item.answers ?? [];
+      result.append(element('p', `共收到 ${answers.length} 則匿名回答`));
+      if (answers.length) {
+        const list = element('ol', undefined, 'history-sa-list');
+        for (const ans of answers) {
+          const li = element('li');
+          li.append(element('p', ans.text), element('small', time.format(new Date(ans.at))));
+          list.append(li);
+        }
+        result.append(list);
+      } else {
+        result.append(element('p', '尚無回答。'));
+      }
+      result.append(action('下載簡答 CSV', () => exportCsv('簡答紀錄.csv', [
+        ['題目', item.question],
+        ['序號', '匿名回答', '時間'],
+        ...answers.map((ans, idx) => [idx + 1, ans.text, time.format(new Date(ans.at))]),
+      ])));
+    } else if (kind === 'rating') {
+      const counts = item.counts ?? [0, 0, 0, 0, 0];
+      const total = counts.reduce((sum, count) => sum + count, 0);
+      const weighted = counts.reduce((sum, count, idx) => sum + count * (idx + 1), 0);
+      const average = total ? (weighted / total).toFixed(1) : '—';
+      const scaleNote = (item.lowLabel || item.highLabel)
+        ? ` · 1：${item.lowLabel || '最低'} ～ 5：${item.highLabel || '最高'}`
+        : '';
+      result.append(element('p', `平均 ${average} 分 · 共 ${total} 人評分${scaleNote}`));
+      const rows = [5, 4, 3, 2, 1].map(score => {
+        const count = counts[score - 1] ?? 0;
+        const pct = (total ? count / total * 100 : 0).toFixed(1) + '%';
+        const label = score === 1 && item.lowLabel ? `1 分（${item.lowLabel}）`
+          : score === 5 && item.highLabel ? `5 分（${item.highLabel}）`
+          : `${score} 分`;
+        return [label, count, pct];
+      });
+      for (const [label, count, pct] of rows) {
+        const bar = element('meter');
+        bar.max = Math.max(1, total);
+        bar.value = count;
+        bar.setAttribute('aria-label', label);
+        const row = element('div', undefined, 'history-vote');
+        row.append(element('span', label), bar, element('span', `${count} 人 · ${pct}`));
+        result.append(row);
+      }
+      result.append(action('下載評分 CSV', () => exportCsv('量表評分.csv', [
+        ['題目', item.question],
+        ['平均分', average],
+        ['分數', '人數', '比例'],
+        ...rows,
+      ])));
     } else {
       result.append(element('p', `開始 ${time.format(item.startedAt)} · 設定 ${item.minutes} 分鐘`));
       if (item.endedAt) result.append(element('p', `結束 ${time.format(item.endedAt)}`));
@@ -459,6 +511,51 @@ function showCaptions(container) {
   render();
 }
 
+function showPoints(container) {
+  const record = archive.activities.find(item => item.kind === 'points');
+  const students = [...(record?.students ?? [])].sort((a, b) =>
+    b.score - a.score || a.name.localeCompare(b.name, 'zh-TW'),
+  );
+  if (!students.length) {
+    container.append(element('p', '這堂課沒有課堂加分紀錄。'));
+    return;
+  }
+  const totalScore = students.reduce((sum, item) => sum + (item.score ?? 0), 0);
+  const actions = element('div', undefined, 'history-actions');
+  actions.append(
+    element('p', `共 ${students.length} 位學生有加分紀錄 · 累計 ${totalScore} 分`),
+    action('下載加分 CSV', () => exportCsv('課堂加分.csv', [
+      ['學生姓名', '總分', '紀錄次數', '明細'],
+      ...students.map(student => {
+        const events = student.events ?? [];
+        const detail = events.map(ev => {
+          const sign = ev.delta > 0 ? `+${ev.delta}` : String(ev.delta);
+          return `${time.format(new Date(ev.at))} ${sign}${ev.note ? '（' + ev.note + '）' : ''}`;
+        }).join('；');
+        return [student.name, student.score ?? 0, events.length, detail];
+      }),
+    ])),
+  );
+  container.append(actions);
+  for (const student of students) {
+    const row = element('article', undefined, 'history-record history-points-row');
+    const head = element('div', undefined, 'history-points-head');
+    head.append(element('strong', student.name), element('span', `${student.score ?? 0} 分`, 'history-points-badge'));
+    row.append(head);
+    const events = student.events ?? [];
+    if (events.length) {
+      const list = element('ul', undefined, 'history-points-events');
+      for (const ev of events) {
+        const sign = ev.delta > 0 ? `+${ev.delta}` : String(ev.delta);
+        const label = `${time.format(new Date(ev.at))}　${sign} 分${ev.note ? ' · ' + ev.note : ''}`;
+        list.append(element('li', label));
+      }
+      row.append(list);
+    }
+    container.append(row);
+  }
+}
+
 function showTab(next, focusId) {
   if (!archive) return;
   tab = next;
@@ -477,6 +574,7 @@ function showTab(next, focusId) {
         : section === 'attachments' ? files.filter(message =>
           message.attachment.status === 'ready' && message.attachment.expiresAt > Date.now()).length
         : section === 'captions' ? captions.length
+        : section === 'points' ? (archive.activities.find(item => item.kind === 'points')?.students?.filter(s => s.score > 0).length ?? 0)
         : archive.activities.filter(item => item.kind === section).length;
       const button = action('', () => showTab(section));
       button.append(element('strong', String(count)), element('span', label));
@@ -485,6 +583,8 @@ function showTab(next, focusId) {
     content.append(summary);
   } else if (next === 'messages') {
     showMessages(content, focusId);
+  } else if (next === 'points') {
+    showPoints(content);
   } else if (next === 'attachments') {
     if (!files.length) content.append(element('p', '這堂課沒有附件。'));
     for (const message of [...files].reverse()) {

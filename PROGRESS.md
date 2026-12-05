@@ -1,7 +1,31 @@
 # PROGRESS
 
 - **更新日期**：2026-12-05
-- **最新正式版本**：手機內建瀏覽器視訊黑畫面與圖示方塊修復（含學生入班 QR Code）已發布至 Cloudflare，Version ID `973420f0-bdb1-43d3-8321-0494bb934c0f`，正式流量 100%。
+- **最新正式版本**：互動強化版整合（第 1～3 波授課進度膠囊、高對比舉手徽章、抽籤／搶答／低調加分、統一課堂出題與簡答／量表評分、`X-Classroom-Build` 自動重整保護與全站視覺細節優化）已發布至 Cloudflare，Version ID `e38c97b0-1605-43f3-a2a1-22b0c33a82c6`，正式流量 100%。
+
+## 2026-12-05 整合互動強化版功能回本專案並發布上線
+
+- **本輪完成事項**：
+  - 依使用者「直接在本專案處理強化版功能並部署上線、同步 GitHub」之指示，將 `C:\Codex_Projects\20261205online-classroom-interact`（Commit `fb80305`）中已驗證完成的互動強化功能完整整合回本專案（15 個來源檔，並由 `sync-public` 同步產生共 12 個共用前端檔至 `cloud/public/`），另同步補齊自架版固定入口閘道 `sites/classroom-gateway/worker.js`（加入 `/class-interact` 端點與 `/interact-tools.js` 靜態資源）：
+    - **第 1 波（授課進度與舉手提示）**：課堂工具 4 分區選單（`互動出題`／`課堂互動`／`即時字幕`／`課堂管理`）、浮動進度膠囊（`已繳交 N / M 人｜查看結果`）、教師端高對比舉手人數徽章與「✋ N 人舉手」浮動膠囊。
+    - **第 2 波（抽籤／搶答／低調加分）**：新增 `public/interact-tools.js` 與 `/class-interact` 端點，支援不重複抽籤點名、Durable Object 伺服器判時限時搶答（前 3 名）與低調隱私課堂加分（僅教師看全班分數、當事人吐司提示、SQLite 持久化與課堂紀錄 CSV 匯出）。
+    - **第 3 波（統一課堂出題＋簡答／評分）**：整合課前多題型草稿庫與課中 4 題型「課堂出題」側欄（`投票`／`文字雲`／`簡答`／`評分`），支援 200 字匿名簡答卡片流＋放大講評、1–5 分量表評分與平均分分布、必填視窗與互斥保護，以及「課堂紀錄」對應頁籤、CSV／JSON 匯出與垃圾桶永久刪除。
+    - **跨版保護與視覺優化**：保留等候頁版本偵測自動重整保護（`X-Classroom-Build: interact-v2-w3` 標頭，空堂 `/fixed-class` 主體維持 `{}`），以及課堂工具選單對稱排版、彈窗一致性、精簡恢復膠囊、手機單行抬頭與課堂紀錄 9 分頁膠囊列優化；依既有範圍決議不納入第 4 波圖上點選（Hotspot）。
+  - 同步更新 `README.md`、`TODO.md` 與本檔 `PROGRESS.md`。
+- **已驗證（本機自動化與打包預演）**：
+  - `node cloud/scripts/sync-public.mjs`：同步 12 個共用前端檔案至 `cloud/public/` 成功。
+  - `node --test cloud/test/classroom-hub.test.mjs`：**25/25 全數通過**（0 失敗）。
+  - `node --check`：12 支更新之 JS／MJS 檔案語法檢查全部通過。
+  - 本機 `server.mjs` HTTP 煙霧測試：`/ntputec/teacher`（HTTP `200`，含新版進度膠囊元件）、`/ntputec/interact-tools.js`（HTTP `200`）與 `/ntputec/fixed-class`（HTTP `200`，`{}`）皆通過。
+  - Wrangler 4.169.1 `--dry-run` 打包預演通過（`15` 個靜態資源、總上傳 `134.26 KiB`／gzip `30.44 KiB`）。
+- **已驗證（Cloudflare 正式站上線核對）**：
+  - 發布前確認 `/ntputec/fixed-class` 回傳 `200 {}` 空堂，核對候選版與前版（`973420f0`）完全一致之 13 項綁定（原課堂 Durable Object、私有 R2 `CHAT_ATTACHMENTS`、品牌變數與 6 組機密），並以 `--durable-objects-code-update-mode immediate` 切版至 `e38c97b0-1605-43f3-a2a1-22b0c33a82c6`（100% 流量），發布後立即清理私有暫存組態檔。
+  - 線上實測核對：`/`、`/s`、`/t`、`/h` 均回傳 `302` 與正確落點；`/ntputec`、`/ntputec/teacher`（含品牌抬頭、校徽、進度膠囊）與 `/ntputec/teacher/history`（含簡答／評分／加分頁籤）均回傳 HTTP `200`；`/ntputec/fixed-class` 回傳 `200 {}` 與 `X-Classroom-Build: interact-v2-w3`；未授權 `POST /ntputec/class-history-list` 回傳 `403`；`app.js`、`classroom.js`、`group.js`、`interact-tools.js`、`teacher-tools.js`、`style.css`、`history-page.js` 等 7 支靜態資源 SHA-256 雜湊與本機 `cloud/public/` 完全一致。
+- **未完成工作／已知問題／待確認事項**：
+  - 核心待辦仍為正式站實體跨網路多人試教驗收（含原本 P0 清單與本次上線的第 1～3 波互動功能實機跨網路複測），以及選做的 `npm audit` 開發依賴檢查；目前無阻礙性問題。
+- **下次開工建議**：
+  - **第一個具體動作**：於正式教室以教師電腦搭配行動網路手機執行完整跨網路試教驗收（含多人影音、PowerPoint 原音、4 題型課堂出題與進度膠囊、抽籤／搶答／加分、舉手徽章、日／越／泰字幕延遲、R2 附件、MP4 錄影與課後紀錄匯出）。
+  - **驗收方式**：確認跨網路互動與所有課後匯出檔（MP4／TXT／SRT／CSV／JSON／附件）正常，將實測結果回填至 `PROGRESS.md` 與 `TODO.md`。
 
 ## 2026-12-05 盤點 InterAct_New 並建立獨立互動強化版專案（v2）
 

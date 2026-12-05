@@ -1,6 +1,12 @@
 const draftPrefix = 'classroom-activity-draft:';
 const libraryPrefix = 'classroom-draft-library:';
-const activityNames = { poll: '單題投票', 'word-cloud': '文字雲' };
+const activityNames = {
+  poll: '單題投票',
+  'word-cloud': '文字雲',
+  'short-answer': '簡答題',
+  rating: '量表評分',
+};
+const libraryKinds = ['poll', 'word-cloud', 'short-answer', 'rating'];
 
 export function listDrafts(kind) {
   try {
@@ -93,14 +99,38 @@ export function openPollEditor(view, draft, { apply, save }) {
   dialog.showModal();
 }
 
-export function openDraftLibrary(view, kind, { choose, onDelete } = {}) {
+export function openDraftLibrary(view, initialKind, { choose, onDelete, switchKinds = false } = {}) {
   const dialog = view['draft-library'];
   const list = view['draft-library-list'];
   const confirm = view['draft-delete-confirm'];
   const toggle = view['toggle-library-drafts'];
   const message = view['draft-library-status'];
   const add = view['add-library-draft'];
+  const tabsWrap = view['draft-library-tabs'];
+  let kind = initialKind;
   let showAll = !choose;
+
+  function renderTabs() {
+    if (!tabsWrap) return;
+    tabsWrap.hidden = !switchKinds;
+    if (!switchKinds) {
+      tabsWrap.replaceChildren();
+      return;
+    }
+    tabsWrap.replaceChildren(...libraryKinds.map(itemKind => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.role = 'tab';
+      btn.textContent = activityNames[itemKind];
+      btn.setAttribute('aria-selected', String(itemKind === kind));
+      btn.onclick = () => {
+        kind = itemKind;
+        message.hidden = true;
+        render();
+      };
+      return btn;
+    }));
+  }
 
   function edit(draft) {
     const save = content => {
@@ -137,6 +167,8 @@ export function openDraftLibrary(view, kind, { choose, onDelete } = {}) {
 
   function render(visibleId) {
     confirm.hidden = true;
+    renderTabs();
+    view['draft-library-title'].textContent = switchKinds ? '課堂出題草稿' : activityNames[kind] + '草稿';
     const drafts = listDrafts(kind);
     if (visibleId && drafts.findIndex(draft => draft.id === visibleId) >= 3) showAll = true;
     toggle.hidden = !choose || drafts.length <= 3;
@@ -146,7 +178,10 @@ export function openDraftLibrary(view, kind, { choose, onDelete } = {}) {
     list.replaceChildren(...(showAll ? drafts : drafts.slice(0, 3)).map(draft => {
       const row = document.createElement('li');
       const question = document.createElement('span');
-      question.textContent = draft.question;
+      const labelSuffix = kind === 'rating' && (draft.lowLabel || draft.highLabel)
+        ? `（${draft.lowLabel || '1 分'}～${draft.highLabel || '5 分'}）`
+        : '';
+      question.textContent = draft.question + labelSuffix;
       const actions = document.createElement('div');
       actions.className = 'draft-actions';
       function addAction(label, action) {
@@ -165,7 +200,6 @@ export function openDraftLibrary(view, kind, { choose, onDelete } = {}) {
     }));
   }
 
-  view['draft-library-title'].textContent = activityNames[kind] + '草稿';
   view['close-draft-library'].onclick = () => dialog.close();
   add.onclick = () => edit();
   toggle.onclick = () => { showAll = !showAll; render(); };
@@ -184,18 +218,27 @@ export function readActivityDraft(kind) {
 
 export function openActivityDraft(view, kind, status, editor) {
   const breakout = kind === 'breakout';
+  const rating = kind === 'rating';
   const draft = editor ? editor.draft : readActivityDraft(kind);
   const dialog = view['activity-draft'];
   const topic = view['activity-draft-topic'];
   const count = view['draft-group-count'];
   const minutes = view['draft-group-minutes'];
   const settings = view['breakout-draft-settings'];
+  const ratingSettings = view['rating-draft-settings'];
+  const lowInput = view['draft-rating-low'];
+  const highInput = view['draft-rating-high'];
   const message = view['activity-draft-status'];
-  const title = breakout ? '分組討論草稿' : '文字雲草稿';
+  const title = breakout ? '分組討論草稿' : (activityNames[kind] ?? '活動') + '草稿';
   view['activity-draft-title'].textContent = title;
   topic.maxLength = breakout ? 300 : 240;
   topic.value = draft?.question ?? draft?.topic ?? '';
   settings.hidden = settings.disabled = !breakout;
+  if (ratingSettings) {
+    ratingSettings.hidden = ratingSettings.disabled = !rating;
+    lowInput.value = draft?.lowLabel ?? '';
+    highInput.value = draft?.highLabel ?? '';
+  }
   count.value = draft?.count ?? 2;
   minutes.value = draft?.minutes ?? 5;
   message.textContent = '';
@@ -217,11 +260,17 @@ export function openActivityDraft(view, kind, status, editor) {
       message.textContent = '請確認題目內容。';
       return;
     }
+    const lowLabel = rating && lowInput ? lowInput.value.trim() : '';
+    const highLabel = rating && highInput ? highInput.value.trim() : '';
+    if (lowLabel.length > 30 || highLabel.length > 30) {
+      message.textContent = '兩端標籤各最多 30 字。';
+      return;
+    }
     const next = { topic: question };
     if (breakout) Object.assign(next, { count: count.valueAsNumber, minutes: minutes.valueAsNumber });
     try {
       if (editor) {
-        editor.save({ question });
+        editor.save(rating ? { question, lowLabel, highLabel } : { question });
         dialog.close();
         return;
       }

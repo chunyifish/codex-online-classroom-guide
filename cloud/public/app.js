@@ -7,6 +7,7 @@ import { renderQrPngBlob, renderQrSvg } from './qrcode.js';
 const view = Object.fromEntries(
   [...document.querySelectorAll('[id]')].map(element => [element.id, element]),
 );
+const CLIENT_BUILD = 'interact-v2-w3';
 const entryUrl = new URL(location.href);
 const fixedPath = entryUrl.pathname.match(/^\/(ntputec|tec)(?:\/(teacher)?\/?)?$/);
 const fixedEntry = Boolean(fixedPath);
@@ -37,7 +38,8 @@ if (lightTheme) {
   }
   const menu = view['light-tools-menu'];
   const menuGroups = [
-    ['課堂互動', ['show-poll', 'show-cloud', 'show-breakouts', 'show-raised-hands']],
+    ['互動出題', ['show-quiz']],
+    ['課堂互動', ['show-lottery', 'show-buzzer', 'show-points', 'show-breakouts', 'show-raised-hands']],
     ['即時字幕', ['toggle-captions', 'caption-language-wrap']],
     ['課堂管理', ['allow-student-attachments', 'live-chat-export']],
   ];
@@ -221,9 +223,9 @@ function openInviteQrDialog({ url, subtitle = '', filenameBase = '' }) {
 
 function configureTeacherTools(pollSupported = true) {
   if (!pollSupported) return;
-  for (const [id, kind] of [['prepare-poll', 'poll'], ['prepare-cloud', 'word-cloud']]) {
-    view[id].hidden = false;
-    view[id].onclick = () => openDraftLibrary(view, kind);
+  if (view['prepare-quiz']) {
+    view['prepare-quiz'].hidden = false;
+    view['prepare-quiz'].onclick = () => openDraftLibrary(view, 'poll', { switchKinds: true });
   }
   view['prepare-breakout'].hidden = false;
   view['prepare-breakout'].onclick = () => openActivityDraft(view, 'breakout', status);
@@ -288,6 +290,16 @@ async function checkFixedEntry() {
   try {
     const response = await fetch(apiPrefix + '/fixed-class');
     if (!response.ok) throw new Error('無法查詢上課狀態。');
+    const serverBuild = response.headers.get('X-Classroom-Build');
+    if (serverBuild && serverBuild !== CLIENT_BUILD && !session) {
+      try {
+        if (sessionStorage.getItem('classroom-reloaded-build') !== serverBuild) {
+          sessionStorage.setItem('classroom-reloaded-build', serverBuild);
+          location.reload();
+          return;
+        }
+      } catch { /* Continue without reload when sessionStorage is blocked. */ }
+    }
     const info = await response.json();
     roomFromUrl = info.room ?? null;
     const saved = roomFromUrl && savedClass();
@@ -803,6 +815,9 @@ async function enterRoom() {
         view['record-lesson'].hidden = !current.recording || Boolean(group);
         current.group = groupMeeting({
           id: mediaId, capacity, rtc, view, detail: connectionDetail, lesson: Boolean(lesson), onMaterialChange: updateMaterial,
+          awardPoint: lesson?.teacher && Object.hasOwn(lesson, 'interact')
+            ? (studentId, button) => current.classroom?.awardPoint(studentId, 1, '舉手回答', button)
+            : null,
           request: (path, data) => post(path, { ...data, token, mediaEpoch }, events.signal),
         });
         if (switching) {

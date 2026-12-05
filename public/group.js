@@ -20,7 +20,7 @@ async function localOffer(pc) {
   return pc.localDescription.toJSON();
 }
 
-export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson = false, onMaterialChange }) {
+export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson = false, onMaterialChange, awardPoint = null }) {
   let roster = { host: null, active: [], participants: [] };
   let pinned = '';
   let closed = false;
@@ -129,6 +129,16 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     }
   }
 
+  function syncLightToolsAria() {
+    const button = view['light-tools'];
+    if (!button) return;
+    const parts = [];
+    if (button.dataset.hands) parts.push(button.dataset.hands + ' 人舉手');
+    if (button.hasAttribute('data-poll-open')) parts.push('有課堂活動進行中');
+    if (parts.length) button.setAttribute('aria-label', '課堂工具，' + parts.join('，'));
+    else button.removeAttribute('aria-label');
+  }
+
   function renderInteractions() {
     const self = roster.participants.find(person => person.id === id);
     const supported = Boolean(self && Object.hasOwn(self, 'handRaisedAt'));
@@ -143,7 +153,31 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
     view['show-reactions'].hidden = !supported;
     const showHands = view['show-raised-hands'];
     showHands.hidden = !host;
-    showHands.textContent = raised.length ? '舉手名單（' + raised.length + '）' : '舉手名單';
+    const handBadge = host && raised.length ? (raised.length > 99 ? '99+' : String(raised.length)) : '';
+    showHands.textContent = '舉手名單';
+    if (handBadge) {
+      showHands.dataset.hands = handBadge;
+      showHands.setAttribute('aria-label', '舉手名單，' + raised.length + ' 人舉手');
+    } else {
+      delete showHands.dataset.hands;
+      showHands.removeAttribute('aria-label');
+    }
+    if (view['light-tools']) {
+      if (handBadge) view['light-tools'].dataset.hands = handBadge;
+      else delete view['light-tools'].dataset.hands;
+      syncLightToolsAria();
+    }
+    const handsCapsule = view['raised-hands-capsule'];
+    const handsCapsuleText = view['raised-hands-capsule-text'];
+    if (handsCapsule && handsCapsuleText) {
+      if (host && raised.length) {
+        handsCapsuleText.textContent = raised.length + ' 人舉手';
+        handsCapsule.setAttribute('aria-label', '目前有 ' + raised.length + ' 人舉手，開啟舉手名單');
+        handsCapsule.hidden = false;
+      } else {
+        handsCapsule.hidden = true;
+      }
+    }
     localTile.hand.hidden = !isRaised;
     for (const person of roster.participants) {
       const item = lessonTiles.get(person.id) ?? (person.id === id ? localTile : null);
@@ -152,7 +186,7 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
       item.tile.classList.toggle('speaking', roster.active.includes(person.id));
     }
     if (!host) return;
-    const signature = JSON.stringify(raised.map(({ id, name }) => [id, name]));
+    const signature = JSON.stringify(raised.map(({ id, name, studentId }) => [id, name, studentId ?? '']));
     if (signature === handSignature) return;
     handSignature = signature;
     view['raised-hands-empty'].hidden = Boolean(raised.length);
@@ -160,12 +194,24 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
       const row = document.createElement('li');
       const name = document.createElement('span');
       name.textContent = person.name + (person.id === id ? '（你）' : '');
+      const actions = document.createElement('div');
+      actions.className = 'raised-hand-actions';
+      if (awardPoint && person.studentId) {
+        const plus = document.createElement('button');
+        plus.type = 'button';
+        plus.className = 'point-chip-btn primary';
+        plus.textContent = '+1';
+        plus.setAttribute('aria-label', '替 ' + person.name + ' 加 1 分');
+        plus.onclick = () => awardPoint(person.studentId, plus);
+        actions.append(plus);
+      }
       const lower = document.createElement('button');
       lower.type = 'button';
       lower.textContent = '放下手';
       lower.setAttribute('aria-label', '替 ' + person.name + ' 放下手');
       lower.onclick = () => sendInteraction('hand', { target: person.id, raised: false }, lower);
-      row.append(name, lower);
+      actions.append(lower);
+      row.append(name, actions);
       return row;
     }));
   }
@@ -507,7 +553,12 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
       const button = event.currentTarget;
       sendInteraction('hand', { raised: button.getAttribute('aria-pressed') !== 'true' }, button);
     };
-    view['show-raised-hands'].onclick = () => handMenu.showModal();
+    const openRaisedHands = () => {
+      if (view['light-tools-menu']?.matches(':popover-open')) view['light-tools-menu'].hidePopover();
+      handMenu.showModal();
+    };
+    view['show-raised-hands'].onclick = openRaisedHands;
+    if (view['raised-hands-capsule']) view['raised-hands-capsule'].onclick = openRaisedHands;
     view['close-raised-hands'].onclick = () => handMenu.close();
     for (const [reaction, button] of reactionButtons) {
       button.onclick = () => {
@@ -541,6 +592,16 @@ export function groupMeeting({ id, capacity, rtc, request, view, detail, lesson 
         view['reaction-feedback'].hidden = true;
         floatingReactions?.replaceChildren();
         for (const key of ['raise-hand', 'show-raised-hands', 'show-reactions']) view[key].hidden = true;
+        delete view['show-raised-hands'].dataset.hands;
+        view['show-raised-hands'].removeAttribute('aria-label');
+        if (view['raised-hands-capsule']) {
+          view['raised-hands-capsule'].hidden = true;
+          view['raised-hands-capsule'].onclick = null;
+        }
+        if (view['light-tools']) {
+          delete view['light-tools'].dataset.hands;
+          syncLightToolsAria();
+        }
         if (handMenu.open) handMenu.close();
         if (reactionMenu.matches(':popover-open')) reactionMenu.hidePopover();
         for (const { tile } of lessonTiles.values()) tile.remove();

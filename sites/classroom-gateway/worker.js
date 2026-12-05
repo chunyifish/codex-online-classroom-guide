@@ -1,10 +1,10 @@
 const endpoints = new Set([
   '/enter', '/events', '/signal', '/leave', '/media', '/media-state', '/moderate',
-  '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout', '/class-caption',
+  '/class-info', '/class-chat', '/class-chat-export', '/class-poll', '/class-vote', '/class-end', '/class-breakout', '/class-caption', '/class-interact',
 ]);
 const assets = new Set([
   '/', '/app.js', '/group.js', '/classroom.js', '/captions.js', '/breakout.js', '/download.js', '/lesson-recording.js',
-  '/teacher-tools.js', '/attachments.js', '/qrcode.js', '/style.css', '/capabilities',
+  '/teacher-tools.js', '/interact-tools.js', '/attachments.js', '/qrcode.js', '/style.css', '/capabilities',
 ]);
 const fixedPrefix = '/ntputec';
 const previewPrefix = '/tec';
