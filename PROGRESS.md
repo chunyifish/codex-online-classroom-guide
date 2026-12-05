@@ -1,7 +1,30 @@
 # PROGRESS
 
-- **更新日期**：2026-12-04
+- **更新日期**：2026-12-05
 - **最新正式版本**：手機內建瀏覽器視訊黑畫面與圖示方塊修復（含學生入班 QR Code）已發布至 Cloudflare，Version ID `973420f0-bdb1-43d3-8321-0494bb934c0f`，正式流量 100%。
+
+## 2026-12-05 盤點 InterAct_New 並建立獨立互動強化版專案（v2）
+
+- **本輪完成事項**：
+  - 閱讀 `C:\Codex_Projects\InterAct_New` 之核心文件與原始碼結構（依安全規範未讀取其私人金鑰／備份檔），對照本平台盤點可借鏡之互動功能。
+  - 依使用者「原版保留、新版另外處理（方案一）」決策，從本專案穩定提交 `7c8a3ea` 唯讀複製 69 個已追蹤乾淨檔案建立獨立專案資料夾 `C:\Codex_Projects\20261205online-classroom-interact`（未複製 `.git`、`.wrangler`、`.classroom-data`、`showcase/` 或任何私人設定），並於新專案完成專屬 `AGENTS.md`、`README.md`、`TODO.md`、`PROGRESS.md` 更新。
+  - **已驗證（新專案基準測試）**：於 `C:\Codex_Projects\20261205online-classroom-interact` 完成 `npm --prefix cloud ci`（76 套件）、`node cloud/scripts/sync-public.mjs`（11 個共用前端檔）與 `node --test cloud/test/classroom-hub.test.mjs`（**22/22 全數通過**）；本原版專案程式碼與線上正式站皆未做任何更動。
+- **重要決策與理由**：
+  - **原版與 v2 徹底隔離**：保留本專案與現行 Cloudflare 正式站（`973420f0`）作為零風險穩定教學／備援環境；後續互動強化（項目 2 授課進度膠囊與舉手徽章 → 項目 3 抽籤／搶答／課堂加分 → 項目 1A 簡答與評分 → 項目 1B 擷取共享畫面與圖上點選 Hotspot）一律於獨立專案 `C:\Codex_Projects\20261205online-classroom-interact` 與獨立新 Cloudflare Worker 進行。
+- **未完成工作／已知問題／待確認事項**：
+  - 本原版專案待辦與上輪相同（見 `TODO.md`：正式站實體跨網路多人試教驗收與選做之 `npm audit` 開發依賴檢查）；無新增阻礙或待決定事項。
+- **下次開工建議**：
+  - **若接續開發互動強化版（v2）**：改開啟新工作區 `C:\Codex_Projects\20261205online-classroom-interact` 並輸入「開工」，先敲定項目 1、2、3 細部互動規格與課堂工具分區，再啟動第 1 波（項目 2）。
+  - **若接續本原版專案**：於正式教室以教師電腦搭配行動網路手機完成 `TODO.md` 所列跨網路試教驗收並回填結果；驗證標準為影音、教材原音、活動填答、多語字幕與課後匯出檔皆正常。
+
+## 2026-12-04 Gemini API 擴充可行性盤點（暫緩實作）
+
+- **本輪完成事項**：完成開工盤點與 Gemini API 擴充可行性研究（檢視 `cloud/src/caption.js`、`cloud/src/chat-store.js`、`cloud/src/classroom-hub.js`、`cloud/src/worker.js`、`cloud/public/history-page.js`、`public/index.html`、`public/teacher-tools.js`），彙整課前／課中／課後與分組、學生端、多模態等延伸構想（如課後 AI 課堂總結、字幕／截圖一鍵出題、字幕專業詞彙表、分組巡堂摘要、遲到生共用快取補進度、文字雲語意歸類等），未更動程式碼或線上部署。
+- **重要決策與理由**：使用者評估目前尚無迫切新增的 AI 功能需求，決定**暫緩實作**；維持現有平台輕量、穩定與零多餘干擾，僅保留既有 Gemini 即時多語字幕與校對，待實際教學出現具體痛點時再精準規劃。
+- **未完成工作／已知問題／待確認事項**：同前輪，核心待辦仍為 `TODO.md` 所列之正式站實體跨網路多人試教驗收（PowerPoint 原音、教材播放中填答、分組討論、日／越／泰字幕延遲、R2 圖片上傳與下載、MP4 錄影與 TXT／SRT 匯出）及選做的 `npm audit` 開發依賴檢查；無新增阻礙或待確認事項。
+- **下次開工建議**：
+  - **第一個具體動作**：於正式教室以教師電腦搭配實體手機（切行動網路）執行一次完整試教驗收，逐項檢核上述跨網路互動與匯出項目。
+  - **驗收方式**：確認跨網路影音、教材原音、活動填答、多語字幕與課後匯出檔（MP4／TXT／SRT／附件）皆正常，將實測數據回填至 `PROGRESS.md` 與 `TODO.md`。
 
 ## 2026-12-04 學生入班網址 QR Code
 
@@ -20,8 +43,16 @@
     2. 遠端 `lessonTiles` 的 `<video>` 原本於 `hidden = true` 時指派 `srcObject`、缺 `muted`/`playsinline`/`webkit-playsinline` HTML 屬性且未呼叫 `.play()` 或監聽 `track.onunmute`；改為先顯示再掛流、補齊屬性、主動呼叫 `play()`，遭阻擋時透過 `#play-audio` 或手勢一併解鎖所有 `<video>` 與 `<audio>`。
     3. `public/style.css` 4 處 `mask:` 缺少 `-webkit-mask:` 前綴，導致較舊核心之 Android 內建瀏覽器將 SVG 圖示繪製為實心方塊；已補齊 `-webkit-mask:`。
   - **已驗證（自動化與正式站核對）**：通過語法檢查、`sync-public` 與 `node --test cloud/test/classroom-hub.test.mjs`（22/22）；空堂即時切版至 `973420f0-bdb1-43d3-8321-0494bb934c0f`（100% 流量），保留原課堂 Durable Object、私有 R2、品牌變數與 6 組機密綁定並清理暫存設定；核對 `/`、`/t`、`/h`、`/s` 轉址 `302`、師生與紀錄頁 HTTP `200`、未授權查詢 `403` 及 `/ntputec/qrcode.js`、`/ntputec/app.js`、`/ntputec/group.js`、`/ntputec/style.css` SHA-256 雜湊與工作副本完全一致。
-  - **已驗證（實體手機與電腦複測）**：使用者於新版正式站以手機掃描學生入班 QR Code 並實測雙向視訊與介面顯示，回報功能完全正常並指示同步至 GitHub。
-- **仍待驗收**：多人跨網路試教（含分組討論、PowerPoint 教材原音、日／越／泰字幕延遲量測、教材播放中填答、R2 附件與 MP4／TXT／SRT 匯出）仍依 `TODO.md` 逐項驗收。
+  - **已驗證（實體手機與電腦複測）**：使用者於新版正式站以手機掃描學生入班 QR Code 並實測雙向視訊與介面顯示，回報功能完全正常，並已提交推送至 GitHub `main`（Commit `7c8a3ea`）。
+- **重要決策與理由**：
+  - 採用零依賴純前端 ISO/IEC 18004 QR Code 產生器（`public/qrcode.js`），不依賴外部圖片 API，確保離線／內網可用且不外洩教室連結或測試金鑰。
+  - 行動端 `<video>` 改為先解除隱藏再為新軌道建立獨立 `MediaStream` 並主動 `play()`（搭配 `loadedmetadata`、`track.onunmute` 與手勢喚醒），避免 Android 系統內建瀏覽器對空串流加軌或 `display: none` 掛流造成黑畫面；另補齊 4 處 `-webkit-mask` 確保舊核心瀏覽器正常顯示按鈕圖示。
+- **未完成工作、已知問題與待確認事項**：
+  - **未完成工作**：多人跨網路試教（含分組討論、PowerPoint 教材原音、日／越／泰字幕延遲量測、教材播放中填答、R2 附件與 MP4／TXT／SRT 匯出）及 `npm audit` 開發依賴升級檢查仍列於 `TODO.md`。
+  - **已知問題／待確認事項**：目前無阻礙性問題或待決定事項；本機工作區另存有未追蹤目錄 `showcase/`（本次未納入提交）。
+- **下次開工建議**：
+  - **第一個具體動作**：於正式教室以教師電腦搭配實體手機（切行動網路）執行一次完整試教驗收（PowerPoint 教材原音、教材播放中填答投票／文字雲、分組討論、日／越／泰字幕延遲、R2 圖片上傳與課後下載、MP4 錄影與 TXT／SRT 匯出）。
+  - **驗收方式**：確認上述各項跨網路實測行為與匯出檔案皆正常，並將實測數據與結果回填至 `PROGRESS.md` 與 `TODO.md`。
 
 ## 2026-12-03 即時字幕防卡死與自動復活
 
