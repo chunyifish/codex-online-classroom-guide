@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { ClassroomHub } from '../src/classroom-hub.js';
 import { CAPTION_LANGUAGES, captionPreviewFragment, refineCaption } from '../src/caption.js';
 import { issueHistoryToken, verifyHistoryToken } from '../src/chat-store.js';
 import { createRealtimeSession, generateIceServers } from '../src/realtime.js';
-import worker from '../src/worker.js';
+import worker, { resolveEntryPrefix } from '../src/worker.js';
+import { loadLocalConfig, stripJsonc } from '../scripts/deploy-local.mjs';
 import { encodeQrMatrix, renderQrSvg } from '../public/qrcode.js';
 
 function createSqliteStorage() {
@@ -2164,4 +2166,86 @@ test('第 3 波：簡答題與量表評分具備活動互斥、匿名作答與�
   const emptyFixed = await call('/ntputec/fixed-class');
   assert.equal(emptyFixed.status, 200);
   assert.deepEqual(emptyFixed.json, {});
+});
+
+test('Worker 支援自訂 CLASSROOM_ENTRY_PREFIX 中性入口，並保持 /ntputec 向下相容', async () => {
+  assert.equal(resolveEntryPrefix({}), '/ntputec');
+  assert.equal(resolveEntryPrefix({ CLASSROOM_ENTRY_PREFIX: 'class' }), '/class');
+  assert.equal(resolveEntryPrefix({ CLASSROOM_ENTRY_PREFIX: '/Bio-101/' }), '/bio-101');
+  assert.equal(resolveEntryPrefix({ CLASSROOM_ENTRY_PREFIX: '/t' }), '/ntputec');
+  assert.equal(resolveEntryPrefix({ CLASSROOM_ENTRY_PREFIX: '../bad' }), '/ntputec');
+
+  const forwarded = [];
+  const sampleHtml = '<!doctype html><html lang="zh-Hant-TW"><head><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head><body><form id="entry"></form><a href="/ntputec/teacher/history">紀錄</a><div id="fixed-wait" class="activity-panel" hidden></div></body></html>';
+  const sampleHistory = '<!doctype html><html lang="zh-Hant-TW"><head><link rel="stylesheet" href="/style.css"><script type="module" src="/history-page.js"></script></head><body><a id="back-to-teacher" href="/ntputec/teacher">回教師頁</a></body></html>';
+  const env = {
+    CLASSROOM_ENTRY_PREFIX: '/class',
+    CLASSROOM_DEFAULT_THEME: 'light',
+    ASSETS: {
+      async fetch(req) {
+        const pathname = new URL(req.url).pathname;
+        if (pathname === '/index.html') return new Response(sampleHtml, { status: 200 });
+        if (pathname === '/history.html') return new Response(sampleHistory, { status: 200 });
+        return new Response('ok', { status: 200 });
+      },
+    },
+    CLASSROOM: {
+      idFromName: name => name,
+      get: () => ({
+        async fetch(req) {
+          forwarded.push(new URL(req.url).pathname);
+          return Response.json({});
+        },
+      }),
+    },
+  };
+
+  // 短路徑轉址至自訂入口 /class
+  for (const [from, to] of [['/', '/class'], ['/s', '/class'], ['/t', '/class/teacher'], ['/h', '/class/teacher/history']]) {
+    const res = await worker.fetch(new Request('https://demo.example' + from), env);
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get('Location'), to);
+  }
+
+  // /class 學生頁與 /class/teacher/history 紀錄頁正確改寫資源與連結
+  const studentPage = await (await worker.fetch(new Request('https://demo.example/class'), env)).text();
+  assert.match(studentPage, /data-entry-prefix="\/class"/);
+  assert.match(studentPage, /href="\/class\/style\.css"/);
+  assert.match(studentPage, /src="\/class\/app\.js"/);
+  assert.match(studentPage, /href="\/class\/teacher\/history"/);
+
+  const historyPage = await (await worker.fetch(new Request('https://demo.example/class/teacher/history'), env)).text();
+  assert.match(historyPage, /data-entry-prefix="\/class"/);
+  assert.match(historyPage, /src="\/class\/history-page\.js"/);
+  assert.match(historyPage, /href="\/class\/teacher"/);
+
+  // /class/fixed-class 內部轉發至 Durable Object 的 /ntputec/fixed-class
+  const fc = await worker.fetch(new Request('https://demo.example/class/fixed-class'), env);
+  assert.equal(fc.status, 200);
+  assert.equal(forwarded.at(-1), '/ntputec/fixed-class');
+
+  // 既有 /ntputec 入口仍完全向下相容
+  const legacyPage = await (await worker.fetch(new Request('https://demo.example/ntputec/teacher'), env)).text();
+  assert.match(legacyPage, /data-entry-prefix="\/ntputec"/);
+  assert.match(legacyPage, /src="\/ntputec\/app\.js"/);
+});
+
+test('deploy-local 腳本正確解析含 URL 與註解的 JSONC 本機組態並驗證欄位', async () => {
+  const sample = `{
+    // 註解不影響字串內的網址
+    "name": "prof-lin-class",
+    "vars": {
+      "CLASSROOM_BRAND_LOGO": "https://example.edu.tw/logo.png", // 行尾註解
+    },
+  }`;
+  const parsed = JSON.parse(stripJsonc(sample));
+  assert.equal(parsed.name, 'prof-lin-class');
+  assert.equal(parsed.vars.CLASSROOM_BRAND_LOGO, 'https://example.edu.tw/logo.png');
+
+  const examplePath = fileURLToPath(new URL('../wrangler.local.example.jsonc', import.meta.url));
+  const summary = loadLocalConfig(examplePath);
+  assert.equal(summary.name, 'my-online-classroom');
+  assert.equal(summary.isPlaceholderName, true);
+  assert.equal(summary.entryPrefix, '/class');
+  assert.equal(summary.brandUnit, '我的線上教室');
 });

@@ -1,7 +1,18 @@
 # PROGRESS
 
 - **更新日期**：2026-12-07
-- **最新正式版本**：修復即時字幕 Gemini 長句五語翻譯 JSON 截斷與錯誤分類，已發布至 Cloudflare，Version ID `6255b148-0533-45d7-9dc6-1c60a3bd408d`，正式流量 100%。
+- **最新正式版本**：修復即時字幕 Gemini 長句五語翻譯 JSON 截斷與錯誤分類，已發布至 Cloudflare，Version ID `6255b148-0533-45d7-9dc6-1c60a3bd408d`，正式流量 100%。（本輪另完成「分享給其他老師獨立建置與無痛升級」三項支援並同步 GitHub；既有正式站維持 `/ntputec` 運作不受影響。）
+
+## 2026-12-07 支援其他老師以 AI 助手獨立建置與無痛升級
+
+- **本輪完成事項**：
+  - **可自訂中性入口前綴（`CLASSROOM_ENTRY_PREFIX`）**：更新 `cloud/src/worker.js`、`public/index.html`、`public/app.js`、`cloud/public/history-page.js`（並同步至 `cloud/public/`），支援以環境變數設定中性入口（如 `/class` 或 `/系所簡稱`），自動對應 `/`、`/s`、`/t`、`/h` 短網址、靜態資源、課堂紀錄頁與 QR Code，內部無縫轉發至既有 Durable Object；未設定時預設維持 `/ntputec` 且永遠保留 `/ntputec` 向下相容。
+  - **抽離本機私有組態與跨平台部署／升級腳本**：`.gitignore` 加入 `wrangler.local.jsonc`；新增 `cloud/wrangler.local.example.jsonc` 與跨平台 `cloud/scripts/deploy-local.mjs`（直接以 Node 執行 `wrangler.js` 避開 Windows 空白路徑問題），於 `cloud/package.json` 提供 `check:local-config`、`deploy:local`（首次部署）與 `upgrade:local`（同步前端、跑測試、檢查空堂並保留設定即時切版）。
+  - **新老師 AI 建置指南與文件同步**：新增 `docs/新老師AI建置指南.md`（含首次建置與日後升級 AI 提示詞、5 步驟標準流程與 Cloudflare／Gemini 金鑰對照表），同步更新 `README.md`、`AGENTS.md` 與 `docs/Cloudflare雲端部署指南.md`。
+- **已驗證（本機自動化與預演）**：
+  - `node cloud/scripts/sync-public.mjs`：同步 12 個共用前端檔至 `cloud/public/` 成功。
+  - `node --test cloud/test/classroom-hub.test.mjs`：**28/28 全數通過**（新增 `CLASSROOM_ENTRY_PREFIX` 自訂入口與 `/ntputec` 向下相容、JSONC 解析與 `loadLocalConfig` 欄位驗證 2 項測試）。
+  - `deploy-local.mjs` 完成 `check`、`init --dry-run` 與 `upgrade --dry-run` 實測（打包 `140.23 KiB`／gzip `31.86 KiB`，含空白路徑之 Windows 環境無異常）。
 
 ## 2026-12-07 修復即時字幕 Gemini JSON 截斷錯誤並發布上線
 

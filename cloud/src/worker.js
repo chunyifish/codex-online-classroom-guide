@@ -3,6 +3,7 @@ export { ClassroomHub } from './classroom-hub.js';
 
 const fixedPrefix = '/ntputec';
 const previewPrefix = '/tec';
+const reservedPrefixes = new Set(['/t', '/s', '/h', '/tec', '/api']);
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
@@ -23,6 +24,16 @@ const staticFiles = new Map([
 
 function hasPrefix(pathname, prefix) {
   return pathname === prefix || pathname.startsWith(prefix + '/');
+}
+
+export function resolveEntryPrefix(env) {
+  const raw = typeof env?.CLASSROOM_ENTRY_PREFIX === 'string' ? env.CLASSROOM_ENTRY_PREFIX.trim() : '';
+  if (!raw) return fixedPrefix;
+  const normalized = ('/' + raw.replace(/^\/+|\/+$/g, '')).toLowerCase();
+  if (!/^\/[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(normalized) || reservedPrefixes.has(normalized)) {
+    return fixedPrefix;
+  }
+  return normalized;
 }
 
 function escapeHtml(value) {
@@ -72,9 +83,12 @@ function securityHeaders(contentType) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const entryPrefix = resolveEntryPrefix(env);
     const isPreview = hasPrefix(url.pathname, previewPrefix);
-    const isFixed = isPreview || hasPrefix(url.pathname, fixedPrefix);
-    const routePrefix = isPreview ? previewPrefix : isFixed ? fixedPrefix : '';
+    const isCustomEntry = entryPrefix !== fixedPrefix && hasPrefix(url.pathname, entryPrefix);
+    const isLegacyFixed = hasPrefix(url.pathname, fixedPrefix);
+    const isFixed = isPreview || isCustomEntry || isLegacyFixed;
+    const routePrefix = isPreview ? previewPrefix : isCustomEntry ? entryPrefix : isLegacyFixed ? fixedPrefix : '';
     const localPath = isFixed ? url.pathname.slice(routePrefix.length) || '/' : url.pathname;
     const normalizedPath = isFixed && localPath === '/teacher' ? '/' : localPath;
 
@@ -87,18 +101,18 @@ export default {
       }
     }
 
-    // 短路徑轉址：保留所有既有 /ntputec/* 與原型連結（/?demo=1、/?room=...），提供更簡短的師生入口。
+    // 短路徑轉址：支援可自訂入口前綴（預設 /ntputec），保留既有 /ntputec/* 與原型連結（/?demo=1、/?room=...）。
     if (request.method === 'GET' || request.method === 'HEAD') {
       const shortTargets = new Map([
-        ['/t', '/ntputec/teacher'],
-        ['/t/', '/ntputec/teacher'],
-        ['/h', '/ntputec/teacher/history'],
-        ['/h/', '/ntputec/teacher/history'],
-        ['/s', '/ntputec'],
-        ['/s/', '/ntputec'],
+        ['/t', `${entryPrefix}/teacher`],
+        ['/t/', `${entryPrefix}/teacher`],
+        ['/h', `${entryPrefix}/teacher/history`],
+        ['/h/', `${entryPrefix}/teacher/history`],
+        ['/s', entryPrefix],
+        ['/s/', entryPrefix],
       ]);
       const targetPath = (url.pathname === '/' && !url.searchParams.has('demo') && !url.searchParams.has('room'))
-        ? '/ntputec'
+        ? entryPrefix
         : shortTargets.get(url.pathname);
       if (targetPath) {
         const destination = new URL(targetPath + url.search, url.origin);
@@ -128,14 +142,17 @@ export default {
       if (useLight) {
         html = html.replace(/<html(?=\s|>)/i, '<html data-classroom-theme="light"');
       }
-      html = html.replace(/<html\b[^>]*>/i, tag => tag.slice(0, -1) + ' data-cloud-classroom>');
+      const entryAttr = isFixed ? ` data-entry-prefix="${routePrefix}"` : '';
+      html = html.replace(/<html\b[^>]*>/i, tag => tag.slice(0, -1) + ` data-cloud-classroom${entryAttr}>`);
       html = applyBrandOverrides(html, env);
       if (isFixed) {
         const assetBase = routePrefix;
         html = html
           .replace('href="/style.css"', `href="${assetBase}/style.css"`)
           .replace('src="/app.js"', `src="${assetBase}/app.js"`)
-          .replace('src="/history-page.js"', `src="${assetBase}/history-page.js"`);
+          .replace('src="/history-page.js"', `src="${assetBase}/history-page.js"`)
+          .replace('href="/ntputec/teacher/history"', `href="${assetBase}/teacher/history"`)
+          .replace('href="/ntputec/teacher"', `href="${assetBase}/teacher"`);
         if (localPath !== '/teacher' && localPath !== '/teacher/history') {
           html = html
             .replace('<form id="entry">', '<form id="entry" hidden>')
@@ -156,10 +173,10 @@ export default {
       }
     }
 
-    // 統一將 /tec/* 與 /ntputec/* 導向 Durable Object 的 /ntputec/* 路徑
+    // 統一將 /tec/*、自訂入口前綴與 /ntputec/* 導向 Durable Object 的 /ntputec/* 路徑
     const forwardUrl = new URL(request.url);
-    if (isPreview) {
-      forwardUrl.pathname = fixedPrefix + url.pathname.slice(previewPrefix.length);
+    if (isFixed && routePrefix !== fixedPrefix) {
+      forwardUrl.pathname = fixedPrefix + url.pathname.slice(routePrefix.length);
     }
     const stub = env.CLASSROOM.get(env.CLASSROOM.idFromName('main'));
     return stub.fetch(new Request(forwardUrl, request));

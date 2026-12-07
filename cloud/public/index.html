@@ -8,7 +8,11 @@
     {
       const page = document.documentElement;
       const { pathname, searchParams } = new URL(location.href);
-      const fixedPath = pathname.match(/^\/(ntputec|tec)(?:\/(teacher)?\/?)?$/);
+      const configuredPrefix = page.dataset.entryPrefix || '';
+      const fixedMatch = configuredPrefix && (pathname === configuredPrefix || pathname.startsWith(configuredPrefix + '/'))
+        ? [pathname, configuredPrefix.slice(1), pathname.slice(configuredPrefix.length).replace(/^\/+|\/+$/g, '')]
+        : pathname.match(/^\/(ntputec|tec|class)(?:\/(teacher)?\/?)?$/);
+      const fixedPath = fixedMatch && (!fixedMatch[2] || fixedMatch[2] === 'teacher') ? fixedMatch : null;
       const theme = searchParams.get('theme') ?? page.dataset.classroomTheme;
       if (!searchParams.has('demo') && theme === 'light') page.classList.add('classroom-light');
       if (fixedPath) {

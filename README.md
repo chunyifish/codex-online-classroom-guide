@@ -15,9 +15,17 @@
 - Cloudflare 版使用支援 MP4 編碼的桌面 Chrome 或 Edge 時，教師按「停止錄影」即可下載 MP4。錄影檔存到教師電腦的下載位置。
 - Cloudflare 版分享有聲 PowerPoint 或影片時，請在桌面瀏覽器的分享視窗選教材來源，並開啟可用的音訊選項。收到教材音軌時會顯示「正在分享畫面與教材音訊」。講者可獨立開關麥克風。若瀏覽器未提供音軌，畫面仍會分享。瀏覽器支援會依來源與環境而異。[Microsoft Edge 視窗音訊說明](https://learn.microsoft.com/en-us/microsoft-edge/web-platform/release-notes/141#windowaudio-option-for-getdisplaymedia)，查閱日期為 2026-12-03。
 
-## 交給另一台電腦的 Codex
+## 分享給其他老師：用 AI 助手建一間自己的雲端教室
 
-將 [GitHub 儲存庫](https://github.com/chunyifish/codex-online-classroom-guide) 和以下指令一起貼上。實際踩過的問題、原因及重建後的驗收流程都在[換電腦重建與排錯](docs/重建與排錯.md)。
+每位老師都可以用自己的 Cloudflare 帳號建立獨立教室（課堂紀錄、附件、密碼與額度完全隔離），部署完電腦即可關機，日後也能零衝突一鍵升級。完整流程見[新老師 AI 建置指南](docs/新老師AI建置指南.md)。
+
+將 [GitHub 儲存庫](https://github.com/chunyifish/codex-online-classroom-guide) 與以下指令貼給 Codex／Antigravity／Claude Code 等 AI 助手即可開始：
+
+> 請將 `https://github.com/chunyifish/codex-online-classroom-guide` 下載到本機獨立資料夾，並閱讀 `docs/新老師AI建置指南.md`。我想用自己的 Cloudflare 帳號建立一間全新的獨立雲端教室（不是維護原開發者的既有教室，不須處理歷史 `PROGRESS.md` 或 `TODO.md`）。請先檢查我的電腦環境並跑完自動化測試，接著一步步問我要設定的教室名稱、單位抬頭與選配功能，幫我建立本機專用的 `cloud/wrangler.local.jsonc`，並在需要我登入 Cloudflare、建立金鑰或輸入密碼時，明確告訴我在哪個網頁點哪裡。部署完成後請幫我驗證網址並整理專屬師生入口給我。
+
+## 換電腦維護同一間既有教室
+
+若您要在另一台電腦**接手維護既有的線上教室**，請改貼以下指令。實際踩過的問題、原因及重建後的驗收流程都在[換電腦重建與排錯](docs/重建與排錯.md)。
 
 > 請將儲存庫複製到獨立資料夾，讀取 AGENTS.md、README.md、PROGRESS.md、TODO.md 與 docs/重建與排錯.md。先用鎖定檔安裝並跑測試，再依我指定的目標維護既有教室或部署新教室。需要登入、建立 Realtime 憑證或設定教師密碼時，告訴我該在哪裡操作。部署後請核對師生入口、後端版本與綁定，逐項驗證多則草稿、學生必填視窗與公布結果，並分開記錄本機測試及實機跨網路驗收。
 

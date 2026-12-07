@@ -1,5 +1,7 @@
 node_modules/
 .wrangler/
+wrangler.local.jsonc
+wrangler.local.json
 .lan-test/
 .public-test/
 .dev-tools/

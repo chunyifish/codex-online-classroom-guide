@@ -1,6 +1,6 @@
 # Cloudflare 雲端教室部署
 
-這份指南用於在另一台電腦上建立一間獨立的教室。部署後，Workers 提供師生介面，SQLite Durable Objects 管理課堂和留言，Cloudflare Realtime SFU／TURN 處理多人影音。教室由 Cloudflare 提供服務，部署用電腦關機後仍可使用。
+這份指南用於在另一台電腦上建立一間獨立的教室。部署後，Workers 提供師生介面，SQLite Durable Objects 管理課堂和留言，Cloudflare Realtime SFU／TURN 處理多人影音。教室由 Cloudflare 提供服務，部署用電腦關機後仍可使用。若使用 Codex／Antigravity 等 AI 助手協助建置，建議直接參閱[新老師 AI 建置指南](新老師AI建置指南.md)。
 
 ## 1. 下載及測試
 
@@ -15,11 +15,11 @@ npm --prefix cloud run sync-public
 npm --prefix cloud test
 ```
 
-目前基準為 18 項測試。測試涵蓋師生權限、課堂互動、字幕暫譯、入口改寫與 Realtime 請求格式，使用 Node.js 的 SQLite 並以測試替身模擬 Realtime 與 R2。共用前端從根目錄的 `public/` 同步，雲端版 `cloud/public/group.js` 另行維護。
+目前基準為 28 項測試。測試涵蓋師生權限、課堂互動（投票／文字雲／簡答／評分／抽籤／搶答／低調加分）、即時字幕與截斷救援、可自訂入口前綴、品牌變數、R2 附件、離線 QR Code 與 Realtime 請求格式，使用 Node.js 的 SQLite 並以測試替身模擬 Realtime 與 R2。共用前端從根目錄的 `public/` 同步，雲端版 `cloud/public/group.js` 另行維護。
 
 ## 2. 準備自己的 Cloudflare 帳號
 
-1. 從 Cloudflare 管理介面的 **Workers & Pages** 設定帳號的 `workers.dev` 子網域。在同一個帳號內另建教室時，先將 [wrangler.jsonc](../cloud/wrangler.jsonc) 的 `name` 改成尚未使用的 Worker 名稱。正式網址由 Worker 名稱與帳號子網域組成。 [Cloudflare 的 workers.dev 說明](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
+1. 從 Cloudflare 管理介面的 **Workers & Pages** 設定帳號的 `workers.dev` 子網域。建議複製 [wrangler.local.example.jsonc](../cloud/wrangler.local.example.jsonc) 為本機專用的 `cloud/wrangler.local.jsonc`（已被 `.gitignore` 忽略，日後 `git pull` 升級不衝突），修改 `name`、`CLASSROOM_ENTRY_PREFIX`（新建教室建議使用中性路徑 `/class`）、單位抬頭 `CLASSROOM_BRAND_UNIT` 與選配校徽 `CLASSROOM_BRAND_LOGO`。正式網址由 Worker 名稱與帳號子網域組成。 [Cloudflare 的 workers.dev 說明](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
 2. 從 **Realtime → Serverless SFU** 建立 App，保存 App ID 和 API Token。如果介面要求先開通計費，依帳號畫面完成。 [Realtime SFU 說明](https://developers.cloudflare.com/realtime/sfu/) · [Realtime 定價](https://developers.cloudflare.com/realtime/pricing/)
 3. 若需 TURN 中繼，從 **Realtime → TURN Server** 建立 Key，保存 Key ID 和 API Token。 [TURN 說明](https://developers.cloudflare.com/realtime/turn/)
 4. 準備教師開課密碼。部署可使用 Wrangler 瀏覽器登入。若 OAuth 回呼逾時，可使用 **Edit Cloudflare Workers** 範本建立限目標帳號的 API Token，並從帳號頁取得 Account ID。 [Wrangler 驗證說明](https://developers.cloudflare.com/workers/wrangler/commands/general/)
@@ -30,7 +30,41 @@ Cloudflare 文件查閱日期為 2026-12-01。試教前可核對帳號適用的 
 
 以下是建立新 Worker 的流程。已有正式教室時，依[既有教室的版本更新步驟](重建與排錯.md#更新既有-cloudflare-教室)保留原資料綁定、機密與設定。
 
-### Windows 互動式腳本
+### 跨平台本機設定部署與升級（推薦，Windows／macOS／Linux 皆適用）
+
+先複製 `cloud/wrangler.local.example.jsonc` 為 `cloud/wrangler.local.jsonc` 並填入自己的 Worker 名稱與外觀／R2 設定：
+
+```sh
+npm --prefix cloud run check:local-config
+npx --prefix cloud wrangler login
+npm --prefix cloud run deploy:local
+```
+
+首次部署後設定必要機密（加上 `--config cloud/wrangler.local.jsonc`）：
+
+```sh
+npx --prefix cloud wrangler secret put MEETING_FIXED_TEACHER_CODE --config cloud/wrangler.local.jsonc
+npx --prefix cloud wrangler secret put CF_REALTIME_APP_ID         --config cloud/wrangler.local.jsonc
+npx --prefix cloud wrangler secret put CF_REALTIME_APP_SECRET     --config cloud/wrangler.local.jsonc
+```
+
+選配 TURN 與多語字幕：
+
+```sh
+npx --prefix cloud wrangler secret put CF_TURN_KEY_ID    --config cloud/wrangler.local.jsonc
+npx --prefix cloud wrangler secret put CF_TURN_API_TOKEN --config cloud/wrangler.local.jsonc
+npx --prefix cloud wrangler secret put GEMINI_API_KEY    --config cloud/wrangler.local.jsonc
+```
+
+日後拉取新版程式碼安全升級（自動跑測試、檢查空堂並保留既有設定即時切版）：
+
+```sh
+git pull
+npm --prefix cloud ci
+npm --prefix cloud run upgrade:local -- --url https://<worker-name>.<account-subdomain>.workers.dev
+```
+
+### Windows 互動式腳本（舊版快速流程）
 
 從儲存庫根目錄執行 [部署腳本](../cloud/scripts/setup-and-deploy.ps1)，依提示登入或輸入部署權杖、教師開課密碼及 Realtime 憑證。
 
@@ -77,8 +111,8 @@ npx wrangler secret put GEMINI_API_KEY
 
 使用 Wrangler 輸出的網址，例如 `https://<worker-name>.<account-subdomain>.workers.dev`。
 
-1. 以學生身分開啟 `/ntputec`，確認明亮介面載入，未開課時顯示等候。可另查 `/ntputec/fixed-class`，確認回傳 HTTP 200，未開課時內容為 `{}`。
-2. 從 `/ntputec/teacher` 輸入自己設定的密碼開課。從教師頁複製學生入口，確認網址指向這次部署，再用另一個瀏覽器工作階段入班。
+1. 以學生身分開啟 `/`（自動轉址至設定的入口前綴，例如 `/class` 或 `/ntputec`），確認明亮介面載入，未開課時顯示等候。可另查 `/class/fixed-class`（或 `/ntputec/fixed-class`），確認回傳 HTTP 200，未開課時內容為 `{}`。
+2. 從 `/t`（自動轉址至教師開課頁）輸入自己設定的密碼開課，並可從 `/h` 開啟課堂紀錄頁。從教師頁複製學生入口或開啟 QR Code，確認網址指向這次部署，再用另一個瀏覽器工作階段入班。
 3. 用教師電腦與行動網路手機實測雙向相機和聲音、教材分享及聊天。投票與文字雲各存多則草稿，確認可在課中選用並發布，學生立即看到必填視窗，結束後全班可看結果。分組至少需要兩位學生。再確認教師可召回全班、結束課堂及匯出留言。完整步驟見[師生驗收順序](重建與排錯.md#師生驗收順序)。
 4. 首次開啟子網域若遇到 TLS 憑證錯誤，可稍候重試，並在 **Workers & Pages → Settings → Domains & Routes** 確認 `workers.dev` 已啟用。
 

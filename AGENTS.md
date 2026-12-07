@@ -1,7 +1,8 @@
 # Codex 專案工作指引
 
 - 使用臺灣繁體中文，從 README.md 確認使用者要部署 Cloudflare 雲端版或本機自架版。
-- 換電腦、首次部署或接手既有教室時，先讀 `docs/重建與排錯.md`，並用 `PROGRESS.md` 和 `TODO.md` 確認實際驗收範圍。
+- 若使用者是要**以自己的 Cloudflare 帳號建立全新獨立教室**（例如其他老師初次建置），請依 `docs/新老師AI建置指南.md` 進行，並將個人設定寫入受 `.gitignore` 忽略的 `cloud/wrangler.local.jsonc`（不須執行原開發者的歷史 `PROGRESS.md`／`TODO.md` 待辦）。
+- 若使用者是**換電腦或接手維護既有教室**，先讀 `docs/重建與排錯.md`，並用 `PROGRESS.md` 和 `TODO.md` 確認實際驗收範圍。
 - 先辨識作業系統及 Shell。Cloudflare 版本依部署指南檢查 Node.js、npm、Wrangler 與 Cloudflare 帳號。本機自架版檢查 Node.js、Go、瀏覽器與連接埠。
 - 缺工具時，提供適用於當前作業系統的官方來源、版本檢查和下一個指令。遇到登入、管理員權限或需要使用者設定密碼時，指出具體阻礙，完成後接續。
 - 各主機使用自己的教師密碼和 Sites 身分。先於獨立本機環境使用測試資料驗收，收到公開發布要求後才接對外入口。

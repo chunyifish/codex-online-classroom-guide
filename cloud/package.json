@@ -6,6 +6,9 @@
     "sync-public": "node scripts/sync-public.mjs",
     "dev": "wrangler dev",
     "deploy": "node scripts/sync-public.mjs && wrangler deploy",
+    "check:local-config": "node scripts/deploy-local.mjs --mode=check",
+    "deploy:local": "node scripts/deploy-local.mjs --mode=init",
+    "upgrade:local": "node scripts/deploy-local.mjs --mode=upgrade",
     "test": "node --test test/classroom-hub.test.mjs"
   },
   "devDependencies": {

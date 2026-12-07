@@ -1,0 +1,62 @@
+{
+  // 請複製此檔為 cloud/wrangler.local.jsonc（已被 .gitignore 忽略，不會推送到 GitHub）。
+  // 日後執行 git pull 更新最新版時，個人設定與正式綁定不會發生衝突或被覆蓋。
+  "$schema": "node_modules/wrangler/config-schema.json",
+
+  // 1. 必填：改成您自己的 Worker 名稱（全小寫英數字與連字號），將組成網址：
+  //    https://<name>.<您的-workers.dev-子網域>.workers.dev
+  "name": "my-online-classroom",
+
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CLASSROOM",
+        "class_name": "ClassroomHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ClassroomHub"]
+    }
+  ],
+
+  // 2. 選配（啟用聊天室圖片／檔案附件時取消註解，先在 Cloudflare R2 建立同名私有儲存桶並關閉公開存取）：
+  // "r2_buckets": [
+  //   {
+  //     "binding": "CHAT_ATTACHMENTS",
+  //     "bucket_name": "my-classroom-chat-attachments"
+  //   }
+  // ],
+
+  // 3. 教室外觀與入口設定：
+  "vars": {
+    "CLASSROOM_DEFAULT_THEME": "light",
+    // 新建教室建議使用中性入口 /class（或改成 /系所簡稱）；短網址 /、/t、/h 會自動導向此入口。
+    "CLASSROOM_ENTRY_PREFIX": "/class",
+    // 選配：改成您的單位、系所或課程名稱（未填時顯示「同步教室」）。
+    "CLASSROOM_BRAND_UNIT": "我的線上教室",
+    // 選配：HTTPS 標誌／校徽圖片網址（建議 200x200 以上正方形，未填時顯示預設圖示）。
+    // "CLASSROOM_BRAND_LOGO": "https://example.edu.tw/logo.png",
+    // 選配：啟用 Gemini 即時多語字幕時使用的模型。
+    "GEMINI_CAPTION_MODEL": "gemini-3.8-flash"
+  }
+
+  // 4. 機密變數請勿寫在此檔！請在首次部署後執行：
+  //    npx wrangler secret put MEETING_FIXED_TEACHER_CODE --config wrangler.local.jsonc
+  //    npx wrangler secret put CF_REALTIME_APP_ID         --config wrangler.local.jsonc
+  //    npx wrangler secret put CF_REALTIME_APP_SECRET     --config wrangler.local.jsonc
+  //    選配（跨網路／校園防火牆強烈建議）：
+  //    npx wrangler secret put CF_TURN_KEY_ID             --config wrangler.local.jsonc
+  //    npx wrangler secret put CF_TURN_API_TOKEN          --config wrangler.local.jsonc
+  //    選配（多語即時字幕校對與翻譯）：
+  //    npx wrangler secret put GEMINI_API_KEY             --config wrangler.local.jsonc
+}

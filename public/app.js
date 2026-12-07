@@ -9,10 +9,14 @@ const view = Object.fromEntries(
 );
 const CLIENT_BUILD = 'interact-v2-w3';
 const entryUrl = new URL(location.href);
-const fixedPath = entryUrl.pathname.match(/^\/(ntputec|tec)(?:\/(teacher)?\/?)?$/);
+const configuredPrefix = document.documentElement.dataset.entryPrefix || '';
+const fixedMatch = configuredPrefix && (entryUrl.pathname === configuredPrefix || entryUrl.pathname.startsWith(configuredPrefix + '/'))
+  ? [entryUrl.pathname, configuredPrefix.slice(1), entryUrl.pathname.slice(configuredPrefix.length).replace(/^\/+|\/+$/g, '')]
+  : entryUrl.pathname.match(/^\/(ntputec|tec|class)(?:\/(teacher)?\/?)?$/);
+const fixedPath = fixedMatch && (!fixedMatch[2] || fixedMatch[2] === 'teacher') ? fixedMatch : null;
 const fixedEntry = Boolean(fixedPath);
 const fixedTeacher = fixedPath?.[2] === 'teacher';
-const apiPrefix = fixedEntry ? new URL('.', import.meta.url).pathname.slice(0, -1) : '';
+const apiPrefix = fixedEntry ? (configuredPrefix || new URL('.', import.meta.url).pathname.slice(0, -1)) : '';
 let roomFromUrl = entryUrl.searchParams.get('room');
 const testKey = new URLSearchParams(entryUrl.hash.slice(1)).get('key');
 const demo = entryUrl.searchParams.has('demo');
@@ -85,7 +89,7 @@ let statusHideTimer;
 let statusRemaining = 0;
 let statusStartedAt = 0;
 
-const home = new URL(fixedTeacher ? '/ntputec/teacher' : fixedEntry ? '/ntputec' : '/', location.href);
+const home = new URL(fixedTeacher ? `${apiPrefix}/teacher` : fixedEntry ? apiPrefix : '/', location.href);
 if (lightPreview) home.searchParams.set('theme', 'light');
 home.hash = entryUrl.hash;
 view['return-home'].href = home.href;
@@ -179,7 +183,7 @@ function useClassroomTitle() {
 }
 
 function buildStudentInviteUrl(room) {
-  const cloudRootInvite = fixedEntry && apiPrefix === '/ntputec' &&
+  const cloudRootInvite = fixedEntry && apiPrefix !== '/tec' &&
     document.documentElement.hasAttribute('data-cloud-classroom');
   const url = new URL(cloudRootInvite ? '/' : fixedEntry ? apiPrefix : '/', location.href);
   if (lightPreview) url.searchParams.set('theme', 'light');

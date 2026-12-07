@@ -2,7 +2,9 @@ import { attachmentCard, classroomResponse, readChatFile } from './attachments.j
 import { download } from './download.js';
 
 const view = Object.fromEntries([...document.querySelectorAll('[id]')].map(node => [node.id, node]));
-const prefix = location.pathname.startsWith('/tec/') ? '/tec' : '/ntputec';
+const prefix = document.documentElement.dataset.entryPrefix
+  || (location.pathname.startsWith('/tec/') ? '/tec' : '/ntputec');
+if (view['back-to-teacher']) view['back-to-teacher'].href = prefix + '/teacher';
 const credentialsPrefix = prefix === '/tec' ? 'classroom-chat:tec:' : 'classroom-chat:';
 const historyTokenKey = 'classroom-history-token:' + prefix;
 const zone = 'Asia/Taipei';
