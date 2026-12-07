@@ -59,6 +59,68 @@ function candidateModels(configured, preferred) {
   return list;
 }
 
+function parseJsonStringAt(text, startIndex) {
+  if (text[startIndex] !== '"') return null;
+  let index = startIndex + 1;
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === '\\') {
+      index += 2;
+      continue;
+    }
+    if (ch === '"') {
+      try {
+        return { value: JSON.parse(text.slice(startIndex, index + 1)), end: index + 1 };
+      } catch {
+        return null;
+      }
+    }
+    index++;
+  }
+  return null;
+}
+
+function recoverTruncatedJsonObject(rawJson, allowedKeys) {
+  const openBrace = rawJson.indexOf('{');
+  if (openBrace < 0) return null;
+  const allowed = new Set(allowedKeys);
+  const recovered = {};
+  let index = openBrace + 1;
+  while (index < rawJson.length) {
+    while (index < rawJson.length && /[\s,]/.test(rawJson[index])) index++;
+    if (index >= rawJson.length || rawJson[index] === '}') break;
+    const key = parseJsonStringAt(rawJson, index);
+    if (!key) break;
+    index = key.end;
+    while (index < rawJson.length && /\s/.test(rawJson[index])) index++;
+    if (rawJson[index] !== ':') break;
+    index++;
+    while (index < rawJson.length && /\s/.test(rawJson[index])) index++;
+    const value = parseJsonStringAt(rawJson, index);
+    if (!value) break;
+    if (allowed.has(key.value)) recovered[key.value] = value.value;
+    index = value.end;
+  }
+  return Object.keys(recovered).length ? recovered : null;
+}
+
+function computeMaxOutputTokens(rawText, targetLanguages, preview) {
+  const count = Math.max(1, targetLanguages.length);
+  const chars = rawText.length;
+  if (preview) {
+    return Math.min(1024, Math.max(512, 240 + Math.ceil(chars * count * 1.6)));
+  }
+  return Math.min(3072, Math.max(1200, 400 + Math.ceil(chars * count * 1.8)));
+}
+
+function thinkingLevelForModel(model) {
+  if (!model.startsWith('gemini-3')) return null;
+  if (/^gemini-3\.(?:1|5)-flash-lite|^gemini-3\.6-flash|^gemini-3-flash-preview/.test(model)) {
+    return 'MINIMAL';
+  }
+  return 'LOW';
+}
+
 function extractJsonText(payload) {
   const parts = payload?.candidates?.[0]?.content?.parts;
   if (!Array.isArray(parts)) return '';
@@ -153,9 +215,11 @@ export async function refineCaption(
     languages: Object.fromEntries(targetLanguages.map(code => [code, LANGUAGE_NAMES[code]])),
   };
 
+  const initialMaxOutputTokens = computeMaxOutputTokens(cleanedRaw, targetLanguages, preview);
+
   const baseGenerationConfig = {
     temperature: 0.1,
-    maxOutputTokens: preview ? 180 : 300,
+    maxOutputTokens: initialMaxOutputTokens,
     responseMimeType: 'application/json',
     responseSchema: {
       type: 'OBJECT',
@@ -164,10 +228,10 @@ export async function refineCaption(
     },
   };
 
-  const callModel = (model, useThinkingConfig) => {
-    const generationConfig = useThinkingConfig
-      ? { ...baseGenerationConfig, thinkingConfig: { thinkingLevel: 'LOW', includeThoughts: false } }
-      : baseGenerationConfig;
+  const callModel = (model, thinkingLevel, maxOutputTokens = initialMaxOutputTokens) => {
+    const generationConfig = thinkingLevel
+      ? { ...baseGenerationConfig, maxOutputTokens, thinkingConfig: { thinkingLevel, includeThoughts: false } }
+      : { ...baseGenerationConfig, maxOutputTokens };
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     return fetchImpl(endpoint, {
       method: 'POST',
@@ -180,9 +244,25 @@ export async function refineCaption(
         contents: [{ role: 'user', parts: [{ text: JSON.stringify(userPayload) }] }],
         generationConfig,
       }),
-      signal: AbortSignal.timeout(preview ? Math.max(1, previewDeadline - Date.now()) : 5000),
+      signal: AbortSignal.timeout(preview ? Math.max(1, previewDeadline - Date.now()) : 8000),
     });
   };
+
+  const collectTexts = parsed => {
+    const texts = {};
+    for (const code of targetLanguages) {
+      const value = typeof parsed[code] === 'string' ? parsed[code].trim() : '';
+      if (value) texts[code] = value;
+    }
+    return texts;
+  };
+
+  const hasUsablePartial = texts => (
+    preview
+      ? Object.keys(texts).length > 0
+      : (targetLanguages.some(code => code !== 'zh' && texts[code])
+        || (targetLanguages.length === 1 && targetLanguages[0] === 'zh' && Boolean(texts.zh)))
+  );
 
   let lastStatus = null;
   let lastDetail = '';
@@ -192,57 +272,110 @@ export async function refineCaption(
     if (!model || tried.has(model)) continue;
     tried.add(model);
 
+    let activeThinking = thinkingLevelForModel(model);
+    let response;
     try {
-      const wantsThinking = model.startsWith('gemini-3');
-      let response = await callModel(model, wantsThinking);
+      response = await callModel(model, activeThinking, initialMaxOutputTokens);
       // If Gemini rejects thinkingConfig with HTTP 400, immediately retry the same model without thinkingConfig.
-      if (response.status === 400 && wantsThinking && (!preview || Date.now() < previewDeadline)) {
-        response = await callModel(model, false);
+      if (response.status === 400 && activeThinking && (!preview || Date.now() < previewDeadline)) {
+        activeThinking = null;
+        response = await callModel(model, null, initialMaxOutputTokens);
       }
+    } catch (error) {
+      const isTimeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+      lastStatus = isTimeout ? 'timeout' : 'network';
+      lastDetail = isTimeout ? '請求逾時' : (error instanceof Error ? error.message : 'fetch-error');
+      continue;
+    }
 
-      if (response.status === 429) {
-        return { ...fallback, rateLimited: true, errorStatus: 429, errorDetail: await readErrorSummary(response), model };
+    if (response.status === 429) {
+      return { ...fallback, rateLimited: true, errorStatus: 429, errorDetail: await readErrorSummary(response), model };
+    }
+    if (!response.ok) {
+      lastStatus = response.status;
+      lastDetail = await readErrorSummary(response);
+      if (!preview && (response.status === 404 || response.status === 403) && !discovered) {
+        discovered = true;
+        const liveModels = await discoverFlashModels(apiKey, fetchImpl);
+        for (const live of liveModels.reverse()) {
+          if (!tried.has(live) && !queue.includes(live)) queue.unshift(live);
+        }
       }
-      if (!response.ok) {
-        lastStatus = response.status;
-        lastDetail = await readErrorSummary(response);
-        if (!preview && (response.status === 404 || response.status === 403) && !discovered) {
-          discovered = true;
-          const liveModels = await discoverFlashModels(apiKey, fetchImpl);
-          for (const live of liveModels.reverse()) {
-            if (!tried.has(live) && !queue.includes(live)) queue.unshift(live);
+      if (response.status === 404 || response.status === 400 || response.status === 403) continue;
+      return { ...fallback, errorStatus: lastStatus, errorDetail: lastDetail, model };
+    }
+
+    let payload;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      lastStatus = 'invalid-json';
+      lastDetail = error instanceof Error ? error.message : 'invalid-response-json';
+      continue;
+    }
+
+    let finishReason = payload?.candidates?.[0]?.finishReason || '';
+    let rawJson = extractJsonText(payload);
+    if (!rawJson) {
+      lastStatus = finishReason === 'MAX_TOKENS' ? 'truncated' : 200;
+      lastDetail = finishReason === 'MAX_TOKENS' ? '輸出達字數上限' : 'empty-response';
+      if (finishReason === 'MAX_TOKENS') break;
+      continue;
+    }
+
+    let parsed = null;
+    let parseError = null;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch (error) {
+      parseError = error;
+    }
+
+    // If truncated on final translation, retry the same model once with an expanded output token budget.
+    if ((!parsed || typeof parsed !== 'object') && !preview && finishReason === 'MAX_TOKENS') {
+      const expandedTokens = Math.min(4096, Math.max(initialMaxOutputTokens * 2, 2400));
+      try {
+        const retryResponse = await callModel(model, activeThinking, expandedTokens);
+        if (retryResponse.status === 429) {
+          return { ...fallback, rateLimited: true, errorStatus: 429, errorDetail: await readErrorSummary(retryResponse), model };
+        }
+        if (retryResponse.ok) {
+          const retryPayload = await retryResponse.json();
+          const retryRaw = extractJsonText(retryPayload);
+          if (retryRaw) {
+            finishReason = retryPayload?.candidates?.[0]?.finishReason || finishReason;
+            rawJson = retryRaw;
+            try {
+              parsed = JSON.parse(retryRaw);
+              parseError = null;
+            } catch (error) {
+              parseError = error;
+            }
           }
         }
-        if (response.status === 404 || response.status === 400 || response.status === 403) continue;
-        return { ...fallback, errorStatus: lastStatus, errorDetail: lastDetail, model };
-      }
+      } catch { /* Fall through to partial recovery on the first response. */ }
+    }
 
-      const payload = await response.json();
-      const rawJson = extractJsonText(payload);
-      if (!rawJson) {
-        lastStatus = 200;
-        lastDetail = 'empty-response';
-        continue;
-      }
-
-      const parsed = JSON.parse(rawJson);
-      if (!parsed || typeof parsed !== 'object') {
-        lastStatus = 200;
-        lastDetail = 'invalid-json';
-        continue;
-      }
-
-      const texts = {};
-      for (const code of targetLanguages) {
-        const value = typeof parsed[code] === 'string' ? parsed[code].trim() : '';
-        if (value) texts[code] = value;
-      }
+    if (parsed && typeof parsed === 'object') {
+      const texts = collectTexts(parsed);
       if (!preview && !texts.zh) texts.zh = cleanedRaw;
       return { texts, fallback: false, refined: true, model };
-    } catch (error) {
-      lastStatus = 'network';
-      lastDetail = error instanceof Error ? error.message : 'fetch-error';
     }
+
+    const recovered = recoverTruncatedJsonObject(rawJson, targetLanguages);
+    if (recovered) {
+      const texts = collectTexts(recovered);
+      if (hasUsablePartial(texts)) {
+        if (!preview && !texts.zh) texts.zh = cleanedRaw;
+        return { texts, fallback: false, refined: true, partial: true, model };
+      }
+    }
+
+    lastStatus = finishReason === 'MAX_TOKENS' ? 'truncated' : 'invalid-json';
+    lastDetail = finishReason === 'MAX_TOKENS'
+      ? '輸出達字數上限，JSON 未完整閉合'
+      : (parseError instanceof Error ? parseError.message : 'invalid-json');
+    if (finishReason === 'MAX_TOKENS') break;
   }
 
   if (!preview) console.error('Gemini caption refinement failed', { tried: [...tried], lastStatus, lastDetail });

@@ -1,7 +1,30 @@
 # PROGRESS
 
-- **更新日期**：2026-12-05
-- **最新正式版本**：互動強化版整合（第 1～3 波授課進度膠囊、高對比舉手徽章、抽籤／搶答／低調加分、統一課堂出題與簡答／量表評分、`X-Classroom-Build` 自動重整保護與全站視覺細節優化）已發布至 Cloudflare，Version ID `e38c97b0-1605-43f3-a2a1-22b0c33a82c6`，正式流量 100%。
+- **更新日期**：2026-12-07
+- **最新正式版本**：修復即時字幕 Gemini 長句五語翻譯 JSON 截斷與錯誤分類，已發布至 Cloudflare，Version ID `6255b148-0533-45d7-9dc6-1c60a3bd408d`，正式流量 100%。
+
+## 2026-12-07 修復即時字幕 Gemini JSON 截斷錯誤並發布上線
+
+- **問題現象與根因**：
+  - 使用者測試即時字幕時出現 `Gemini 翻譯失敗（network：Unterminated string in JSON at position 834 (line 6 column 68)），暫時保留可用字幕。`
+  - 排查 `cloud/src/caption.js` 確認：`maxOutputTokens` 原寫死為定稿 `300`／暫譯 `180`，但 Gemini API 的 `maxOutputTokens` 同時包含思考 Token（`thinkingLevel: 'LOW'`）與輸出 Token，長句翻為五語 JSON 時容易在最後一語（第 6 行 `"th"`）觸發 `MAX_TOKENS` 截斷；且 `JSON.parse()` 位於 `fetch()` 共用 `try / catch` 內，導致截斷被誤報為 `network` 並連打最多 6 個備援模型。
+- **本輪完成事項**：
+  - 更新 `cloud/src/caption.js`：
+    - 依原文字數與目標語言數動態放大 `maxOutputTokens`（定稿 `1200`～`3072`、暫譯 `512`～`1024`），定稿逾時由 `5000ms` 放寬為 `8000ms`。
+    - 依模型支援等級設定 `thinkingLevel`（`gemini-3.8-flash` 維持 `LOW`，`gemini-3.1-flash-lite` 等支援極簡思考之備援模型改用 `MINIMAL`）。
+    - 新增 `finishReason === 'MAX_TOKENS'` 偵測：定稿遇截斷時對同一模型以加倍上限（最高 `4096`）重試一次；若極端情況下仍於尾端截斷，改以嚴格字串掃描救回已完整輸出的語言譯文（`partial: true`）避免整句作廢，且不再盲目連打其餘備援模型。
+    - 分離網路、逾時與 JSON 解析錯誤，明確回報 `timeout`／`network`／`truncated`／`invalid-json`。
+  - 更新 `cloud/test/classroom-hub.test.mjs`：新增動態 `maxOutputTokens`、`thinkingLevel`、`MAX_TOKENS` 同模型加碼重試、斷尾局部救援（含跳脫引號）及 `truncated`／`invalid-json` 分類測試案例。
+- **已驗證（本機自動化與打包預演）**：
+  - `node --check cloud/src/caption.js` 通過。
+  - `node cloud/scripts/sync-public.mjs` 同步 12 個共用前端檔案成功。
+  - `node --test cloud/test/classroom-hub.test.mjs`：**26/26 全數通過**（0 失敗）。
+  - Wrangler 4.169.1 `--dry-run` 打包預演通過（`139.20 KiB`／gzip `31.57 KiB`）。
+- **已驗證（Cloudflare 正式站上線核對）**：
+  - 發布前確認 `/ntputec/fixed-class` 回傳 `200 {}` 空堂，核對候選版與前版（`e38c97b0`）完全一致之 13 項綁定（原課堂 Durable Object、私有 R2 `CHAT_ATTACHMENTS`、品牌變數與 6 組機密），並以 `--durable-objects-code-update-mode immediate` 切版至 `6255b148-0533-45d7-9dc6-1c60a3bd408d`（100% 流量），發布後立即刪除私有暫存組態檔。
+  - 線上實測核對：`/`、`/s`、`/t`、`/h` 均回傳 `302` 與正確落點；`/ntputec`、`/ntputec/teacher`、`/ntputec/teacher/history` 均回傳 HTTP `200` 且保留品牌抬頭；`/ntputec/fixed-class` 回傳 `200 {}` 與 `X-Classroom-Build: interact-v2-w3`；未授權 `POST /ntputec/class-history-list` 回傳 `403`。
+- **未完成工作與下次接續**：
+  - 請於正式教室續測長句即時字幕（含日／越／泰翻譯與 SRT／TXT 匯出）以及 `TODO.md` 其餘實體跨網路試教驗收項目，實測後回填結果。
 
 ## 2026-12-05 整合互動強化版功能回本專案並發布上線
 

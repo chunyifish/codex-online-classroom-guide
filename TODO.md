@@ -25,6 +25,7 @@
 - [ ] 在正式教室用實體裝置驗證停止錄影後取得 MP4，以及下課後讀取和匯出課堂紀錄。
 
 ### 必要後續
+- [x] 修復即時字幕 Gemini 長句五語翻譯 JSON 截斷（動態放大 `maxOutputTokens`、依模型設定 `thinkingLevel`、`MAX_TOKENS` 同模型加碼重試與局部欄位救援、修正 `truncated`/`invalid-json`/`timeout` 錯誤分類），通過 26/26 單元測試並發布至 Cloudflare 正式站（Version `6255b148`）。
 - [x] 整合互動強化版功能回本專案（第 1 波授課進度膠囊／高對比舉手徽章／4 區工具選單、第 2 波抽籤點名／伺服器判時搶答／低調課堂加分與 CSV 匯出、第 3 波統一「課堂出題」與簡答題／1–5 分量表評分及課堂紀錄整合、`X-Classroom-Build` 等候頁自動重整保護、全站視覺細節優化與 `sites/classroom-gateway/worker.js` 同步），通過 `sync-public`（12 檔）、25/25 單元測試、12 檔語法檢查、本機 `server.mjs` 煙霧測試與 Wrangler `--dry-run` 打包預演。
 - [x] 確認正式站空堂並發布整合互動強化版至 Cloudflare（Version `e38c97b0`，保留既有 Durable Object、私有 R2、品牌變數與 6 組機密綁定），核對短路徑轉址 `302`、師生與紀錄入口 `200`、`X-Classroom-Build` 標頭、未授權 `403` 及 7 支核心靜態資源 SHA-256 雜湊完全一致。
 - [ ] 於正式站以實體桌機與行動網路手機實測第 1～3 波互動功能（進度膠囊、舉手徽章、抽籤、搶答、低調加分、簡答與量表評分及課堂紀錄匯出）。

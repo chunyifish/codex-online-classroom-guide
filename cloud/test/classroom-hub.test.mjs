@@ -810,6 +810,135 @@ test('refineCaption 清除金鑰換行、透過標頭送出並回傳五語校對
   assert.equal(limited.texts.zh, '限流降級測試');
 });
 
+test('refineCaption 動態放大 maxOutputTokens，JSON 截斷時加碼重試、局部救援且不誤報 network', async () => {
+  // 1. 長句定稿自動放大 maxOutputTokens，且依模型選用正確 thinkingLevel
+  const longText = '今天我們要一步一步檢視教學設計的核心流程，包含學習目標拆解、前測診斷、課堂互動活動與課後評量回饋，請同學特別留意每個階段如何彼此呼應，並且在分組討論時記錄下最關鍵的觀察重點與改進建議。'.repeat(2);
+  const configs = [];
+  await refineCaption(
+    { GEMINI_API_KEY: 'key', GEMINI_CAPTION_MODEL: 'gemini-3.8-flash' },
+    { rawText: longText, languages: CAPTION_LANGUAGES },
+    async (_url, init) => {
+      configs.push(JSON.parse(init.body).generationConfig);
+      return Response.json({
+        candidates: [{
+          finishReason: 'STOP',
+          content: { parts: [{ text: JSON.stringify({ zh: '長句。', en: 'Long.', ja: '長い。', vi: 'Dài.', th: 'ยาว' }) }] },
+        }],
+      });
+    },
+  );
+  assert.ok(configs[0].maxOutputTokens >= 2000);
+  assert.equal(configs[0].thinkingConfig.thinkingLevel, 'LOW');
+
+  const liteConfigs = [];
+  await refineCaption(
+    { GEMINI_API_KEY: 'key', GEMINI_CAPTION_MODEL: 'gemini-3.1-flash-lite' },
+    { rawText: '測試輕量模型', languages: CAPTION_LANGUAGES },
+    async (_url, init) => {
+      liteConfigs.push(JSON.parse(init.body).generationConfig);
+      return Response.json({
+        candidates: [{
+          finishReason: 'STOP',
+          content: { parts: [{ text: JSON.stringify({ zh: '測試。', en: 'Test.', ja: 'テスト。', vi: 'Thử.', th: 'ทดสอบ' }) }] },
+        }],
+      });
+    },
+  );
+  assert.ok(liteConfigs[0].maxOutputTokens >= 1200);
+  assert.equal(liteConfigs[0].thinkingConfig.thinkingLevel, 'MINIMAL');
+
+  // 2. MAX_TOKENS 截斷時對同一模型加碼重試一次即成功，不浪費多模型備援
+  const retryCalls = [];
+  const retriedOk = await refineCaption(
+    { GEMINI_API_KEY: 'key', GEMINI_CAPTION_MODEL: 'gemini-3.8-flash' },
+    { rawText: '測試截斷重試', languages: CAPTION_LANGUAGES },
+    async (url, init) => {
+      const cfg = JSON.parse(init.body).generationConfig;
+      retryCalls.push({ url, maxOutputTokens: cfg.maxOutputTokens });
+      if (retryCalls.length === 1) {
+        return Response.json({
+          candidates: [{
+            finishReason: 'MAX_TOKENS',
+            content: { parts: [{ text: '{\n  "zh": "測試截斷重試。",\n  "en": "Test retry.",\n  "th": "การทดสอ' }] },
+          }],
+        });
+      }
+      return Response.json({
+        candidates: [{
+          finishReason: 'STOP',
+          content: { parts: [{ text: JSON.stringify({ zh: '測試截斷重試。', en: 'Test retry.', ja: '再試行。', vi: 'Thử lại.', th: 'ลองใหม่' }) }] },
+        }],
+      });
+    },
+  );
+  assert.equal(retryCalls.length, 2);
+  assert.equal(retryCalls[0].url, retryCalls[1].url);
+  assert.ok(retryCalls[1].maxOutputTokens > retryCalls[0].maxOutputTokens);
+  assert.equal(retriedOk.fallback, false);
+  assert.equal(retriedOk.texts.th, 'ลองใหม่');
+
+  // 3. 重試後仍於第 5 語截斷時，安全救回前 4 語完整譯文（含跳脫引號）不整句報錯
+  let partialAttempts = 0;
+  const partialRecovered = await refineCaption(
+    { GEMINI_API_KEY: 'key', GEMINI_CAPTION_MODEL: 'gemini-3.8-flash' },
+    { rawText: '請點選「提交」按鈕', languages: CAPTION_LANGUAGES },
+    async () => {
+      partialAttempts++;
+      return Response.json({
+        candidates: [{
+          finishReason: 'MAX_TOKENS',
+          content: {
+            parts: [{
+              text: '{\n  "zh": "請點選\\"提交\\"按鈕。",\n  "en": "Click the \\"Submit\\" button.",\n  "ja": "「送信」をクリックしてください。",\n  "vi": "Nhấn nút \\"Gửi\\".",\n  "th": "กรุณากดปุ่มส่งที่',
+            }],
+          },
+        }],
+      });
+    },
+  );
+  assert.equal(partialAttempts, 2);
+  assert.equal(partialRecovered.fallback, false);
+  assert.equal(partialRecovered.partial, true);
+  assert.equal(partialRecovered.texts.zh, '請點選"提交"按鈕。');
+  assert.equal(partialRecovered.texts.en, 'Click the "Submit" button.');
+  assert.equal(partialRecovered.texts.ja, '「送信」をクリックしてください。');
+  assert.equal(partialRecovered.texts.vi, 'Nhấn nút "Gửi".');
+  assert.equal(partialRecovered.texts.th, undefined);
+
+  // 4. 完全無法救回的 MAX_TOKENS 截斷立即停止，標示 truncated 而非誤報 network
+  let failedTruncAttempts = 0;
+  const failedTrunc = await refineCaption(
+    { GEMINI_API_KEY: 'key', GEMINI_CAPTION_MODEL: 'gemini-3.8-flash' },
+    { rawText: '極端截斷測試', languages: CAPTION_LANGUAGES },
+    async () => {
+      failedTruncAttempts++;
+      return Response.json({
+        candidates: [{
+          finishReason: 'MAX_TOKENS',
+          content: { parts: [{ text: '{\n  "zh": "還沒寫完就被切' }] },
+        }],
+      });
+    },
+  );
+  assert.equal(failedTruncAttempts, 2);
+  assert.equal(failedTrunc.fallback, true);
+  assert.equal(failedTrunc.errorStatus, 'truncated');
+
+  // 5. 非截斷的壞 JSON 標示為 invalid-json，不誤報為 network
+  const badJson = await refineCaption(
+    { GEMINI_API_KEY: 'key', GEMINI_CAPTION_MODEL: 'gemini-3.8-flash' },
+    { rawText: '壞掉 JSON 測試', languages: CAPTION_LANGUAGES },
+    async () => Response.json({
+      candidates: [{
+        finishReason: 'STOP',
+        content: { parts: [{ text: 'not valid json at all' }] },
+      }],
+    }),
+  );
+  assert.equal(badJson.fallback, true);
+  assert.equal(badJson.errorStatus, 'invalid-json');
+});
+
 test('Gemini 暫譯請求僅產生課堂使用的外語', async () => {
   const result = await refineCaption({ GEMINI_API_KEY: 'test-key' }, {
     rawText: '今天我們先來討論學習目標與課程安排，',
