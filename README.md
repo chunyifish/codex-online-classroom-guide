@@ -1,5 +1,9 @@
 # 自建線上同步教學平台
 
+## 作者與使用說明
+
+程式作者為李俊儀。歡迎用於教學。商業使用請先[聯絡李俊儀洽談](https://github.com/chunyifish)。
+
 本儲存庫提供可執行的臺灣繁體中文教室，內建教師開課、學生入班、教材分享、聊天室、課堂出題（投票、文字雲、簡答、1–5 分評分）、抽籤點名、限時搶答、課堂加分、分組、舉手、表情和教師本機錄影。
 
 - [Cloudflare 雲端版](docs/Cloudflare雲端部署指南.md)使用 Workers、SQLite Durable Objects 和 Cloudflare Realtime SFU／TURN。部署完成後由 Cloudflare 提供服務。
