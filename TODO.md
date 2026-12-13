@@ -25,6 +25,7 @@
 - [ ] 在正式教室用實體裝置驗證停止錄影後取得 MP4，以及下課後讀取和匯出課堂紀錄。
 
 ### 必要後續
+- [x] 建立 200 人混合壓測工具（`cloud/scripts/load-test.mjs`，含 `--local-dev` 隔離自測與無頭 Edge 真實瀏覽器模組），完成本機 `wrangler dev`（200 人滿編 0 異常）與 Cloudflare 正式站 200 人滿載 8 分鐘壓測（10/10 無頭 Edge 收到視訊與共享簡報、188/188 取得 TURN、49,603 次長輪詢 0 異常、4 種題型 188/188 零漏票、第 201 人 `409` 上限保護通過），使用者確認滿意。
 - [x] 補齊「分享給其他老師獨立建置與無痛升級」支援（可自訂中性入口 `CLASSROOM_ENTRY_PREFIX` 與 `/ntputec` 向下相容、受 `.gitignore` 忽略之 `cloud/wrangler.local.jsonc` 範例與跨平台 `deploy-local.mjs` 部署／升級腳本、以及 `docs/新老師AI建置指南.md` 與文件同步），通過 28/28 單元測試與 `init`/`upgrade` 打包預演。
 - [x] 修復即時字幕 Gemini 長句五語翻譯 JSON 截斷（動態放大 `maxOutputTokens`、依模型設定 `thinkingLevel`、`MAX_TOKENS` 同模型加碼重試與局部欄位救援、修正 `truncated`/`invalid-json`/`timeout` 錯誤分類），通過 26/26 單元測試並發布至 Cloudflare 正式站（Version `6255b148`）。
 - [x] 整合互動強化版功能回本專案（第 1 波授課進度膠囊／高對比舉手徽章／4 區工具選單、第 2 波抽籤點名／伺服器判時搶答／低調課堂加分與 CSV 匯出、第 3 波統一「課堂出題」與簡答題／1–5 分量表評分及課堂紀錄整合、`X-Classroom-Build` 等候頁自動重整保護、全站視覺細節優化與 `sites/classroom-gateway/worker.js` 同步），通過 `sync-public`（12 檔）、25/25 單元測試、12 檔語法檢查、本機 `server.mjs` 煙霧測試與 Wrangler `--dry-run` 打包預演。
