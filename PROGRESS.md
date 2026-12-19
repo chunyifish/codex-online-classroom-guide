@@ -1,7 +1,39 @@
 # PROGRESS
 
-- **更新日期**：2026-12-13
-- **最新正式版本**：修復即時字幕 Gemini 長句五語翻譯 JSON 截斷與錯誤分類，已發布至 Cloudflare，Version ID `6255b148-0533-45d7-9dc6-1c60a3bd408d`，正式流量 100%。（本輪新增 200 人混合壓測工具 `cloud/scripts/load-test.mjs`，完成本機 `wrangler dev` 與 Cloudflare 正式站 200 人滿載壓測驗證；正式站未重新部署。）
+- **更新日期**：2026-12-18
+- **最新正式版本**：已發布麥克風／相機來源選擇與等候頁排版修正至 Cloudflare 正式站（Worker `soil`），Version ID `c66d8e10-18b7-4381-b702-e4af0baec1f2`，正式流量 100%。
+
+## 2026-12-19 實作麥克風與相機來源選擇功能並發布上線
+
+- **本輪完成事項**：
+  - 依使用者選擇方案 1，於本專案重新實作純前端「麥克風與相機來源選擇」功能（修改 `public/index.html`、`public/style.css`、`public/app.js`，並透過 `sync-public` 同步 12 個共用前端檔至 `cloud/public/`）：
+    - **課前大廳與課中雙入口**：課前大廳 `.entry-preview-card` 新增「麥克風來源」／「相機來源」下拉選單（桌面兩欄、手機單欄）；課中於「課堂工具」選單新增「影音裝置」分區（師生皆可用，不佔用頂部或底部工具列高度）。
+    - **熱插拔、記憶與無縫切換**：監聽 `devicechange` 自動更新清單；選擇記住於 `localStorage`（`classroom-mic-device-id`／`classroom-camera-device-id`）；授權前顯示「授權後顯示名稱」，授權成功立即更新真實名稱；課中切換先擷取新軌道再釋放舊軌道並經既有 `syncTracks()` 替換（不斷線、同步更新即時字幕音軌與課前音量表）；若原裝置拔除或失效（`OverconstrainedError`／`NotFoundError`）自動退回系統預設並提示使用者。
+  - 一併帶上 2026-12-18 完成之等候頁 `#fixed-wait` 加寬與 `text-wrap: balance` 排版修正。
+- **已驗證（本機自動化）**：
+  - `node cloud/scripts/sync-public.mjs`（同步 12 檔）、`node --check public/app.js` 通過。
+  - `node --test cloud/test/classroom-hub.test.mjs`：**28/28 全數通過**。
+- **已驗證（Cloudflare 正式站上線核對）**：
+  - 發布前確認 `/ntputec/fixed-class` 回傳 `200 {}` 空堂，核對既有 Durable Object（`CLASSROOM`）、私有 R2（`CHAT_ATTACHMENTS`）、4 項環境變數與 6 組機密綁定完全保留；`--dry-run` 預演後以 `--durable-objects-code-update-mode immediate` 切版至 `c66d8e10-18b7-4381-b702-e4af0baec1f2`（100% 流量），並立即刪除私有暫存組態檔。
+  - 線上實測核對：`/`、`/s`、`/t`、`/h` 均回傳 `302` 與正確落點；`/ntputec`、`/ntputec/teacher`（含品牌抬頭與麥克風／相機來源選單）與 `/ntputec/teacher/history` 均回傳 HTTP `200`；`/ntputec/fixed-class` 回傳 `200 {}` 與 `X-Classroom-Build: interact-v2-w3`；未授權 `POST /ntputec/class-history-list` 回傳 `403`；`app.js` 與 `style.css` SHA-256 雜湊與本機 `cloud/public/` 完全一致。
+  - **仍待人工確認**：實體裝置多麥克風／多相機課前與課中切換實測，以及等候頁實機視覺確認。
+
+## 2026-12-18 等候頁排版修改（尚未發布）與正式站版本落差
+
+- **本輪完成事項**：
+  - 修正「老師還沒開始上課」等候頁說明文字在 `候` 字單獨折行的問題：`public/style.css` 加寬 `#fixed-wait`（`max-width: 36rem`），並對 `#fixed-wait p`、`#closed-class p` 加上 `text-wrap: balance`、`word-break: keep-all`、`line-break: strict`；已以 `sync-public` 同步至 `cloud/public/style.css`。
+  - 通過 `node --test cloud/test/classroom-hub.test.mjs`：**28/28**。尚未在瀏覽器實際檢視，也未發布。
+  - 回答使用者：程式內建時限為課堂 12 小時自動結束、連線 45 秒無回報移出、分組倒數 1～60 分鐘、課堂紀錄權杖 4 小時、附件 90 天；沒有固定時段或閒置自動結束。
+- **重要決策與理由**：
+  - **暫停發布**：發布前以 `wrangler versions list／deployments list --name soil` 發現正式站有本專案沒有的版本（麥克風與相機來源選擇）。若從本專案發布，該功能會從正式站消失，因此未發布。
+  - 使用者說明該功能是在另一台電腦完成，已決定**明天到另一台電腦處理**。
+  - 因沙盒限制無法讀取工作區外的 `MicInterpreter` 等資料夾，未能在本機找到該版本。
+- **未完成工作與待確認事項**：
+  - 另一台電腦需先把含麥克風與相機選擇功能的程式 commit 並 push 到 GitHub `main`。
+  - 本機未提交的修改：`PROGRESS.md`、`public/style.css`、`cloud/public/style.css`（`showcase/` 為既有未追蹤目錄，不納入）。
+- **下次開工建議**：
+  - **第一個具體動作**：確認另一台電腦已 push，再於本機 `git pull`（若與本機修改衝突，先處理 `public/style.css`、`PROGRESS.md`），重新執行 `node cloud/scripts/sync-public.mjs` 與 `node --test cloud/test/classroom-hub.test.mjs`。
+  - **發布前確認**：`/ntputec/fixed-class` 為空堂（`{}`）、候選版保留既有 Durable Object、R2、品牌變數與機密綁定，發布後確認麥克風與相機選擇功能仍在、等候頁文字不再單字折行。
 
 ## 2026-12-13 200 人混合壓測工具與 Cloudflare 正式站滿載驗證
 
@@ -22,7 +54,16 @@
       - 教師於 200 人滿載下實發 4 種題型全數零漏票：`vote` 188/188（p50 181ms / p95 452ms）、`word-cloud` 188/188（p50 185ms / p95 231ms）、`short-answer` 188/188（p50 203ms / p95 504ms）、`rating` 188/188（p50 180ms / p95 399ms）。
       - `chat` 61/61、`hand` 172/174（2 筆為狀態切換正常 `409`）、`reaction` 136/136、`leave` 188/188 全部安全收尾釋放。
   - **實機體感**：使用者於正式站 200 人滿載下操作 4 題型課堂出題與檢視實機畫面，回報滿意。
-  - **已測與未測邊界**：本次已驗證 200 人滿編之控制面／互動層承載與 10 條無頭 Edge＋實機之 SFU 真實視訊／簡報訂閱；若未來需單獨驗證 200 條同時拉取 WebRTC RTP 封包的 SFU 上限，可另行以 Go + Pion 補測純媒體訂閱。其餘實體跨網路試教待辦（PowerPoint 原音、日／越／泰字幕延遲、R2 附件、MP4 錄影與課後匯出）仍列於 `TODO.md`。
+- **重要決策與理由**：
+  - 採用「**選項 B 混合壓測**（10 位無頭 Edge 真實 WebRTC 學生 ＋ 188 位 Node.js 虛擬互動學生 ＋ 實機教師與行動裝置）」而非單純開上百個瀏覽器分頁，避免受限於單機解碼 CPU／記憶體，同時驗證 Cloudflare Durable Object 200 人控制面／SQLite 承載與真實 SFU 影音轉送；另於腳本內建自動挑選空閒埠號、同源 `Origin` 標頭與安全自動逾時離場機制，方便日後無痛重跑回歸壓測。
+  - 已依使用者授權設定本機 Git `safe.directory`、同步遠端 `32a39e9` 並將壓測工具與進度紀錄推送至 GitHub `main`（Commit `0cc3ac6`）。
+- **未完成工作、已知問題與待確認事項**：
+  - **未完成工作**：`TODO.md` 其餘實體跨網路試教驗收項目（Windows 桌面 PowerPoint 原音、教材播放中填答、日／越／泰字幕延遲量測與 TXT／SRT 匯出、R2 圖片上傳與課後下載、MP4 錄影直存、分組討論跨網路實測），以及選做之 `cloud/` `npm audit` 開發依賴檢查。
+  - **已知問題與邊界**：本次已驗證 200 人滿編之控制面／互動層承載與 10 條無頭 Edge＋實機之 SFU 真實視訊／簡報訂閱；若未來需單獨驗證 200 條同時拉取 WebRTC RTP 封包的 SFU 上限，需先安裝 Go 後以 Pion 補測純媒體訂閱。本機工作區另存有未追蹤目錄 `showcase/`（維持不納入提交）。
+  - **待確認事項**：目前無待決定事項。
+- **下次開工建議**：
+  - **第一個具體動作**：於正式教室以教師電腦搭配行動網路手機執行一次實體跨網路功能驗收（優先覆蓋 Windows 桌面 PowerPoint 原音穿透、長句日／越／泰即時字幕延遲量測、R2 圖片上傳、教師本機 MP4 錄影與課後紀錄匯出），並記得先確認剛才的 200 人壓測測試課已於「課堂紀錄」永久刪除清理。
+  - **驗收方式**：確認實體跨網路開關麥原音、多語字幕無 JSON 截斷、以及課後所有匯出檔（MP4／附件／TXT／SRT／CSV／JSON）皆正常開啟，將實測數據回填至 `PROGRESS.md` 與 `TODO.md`。
 
 ## 2026-12-07 支援其他老師以 AI 助手獨立建置與無痛升級
 

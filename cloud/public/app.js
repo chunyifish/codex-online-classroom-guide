@@ -45,6 +45,7 @@ if (lightTheme) {
     ['互動出題', ['show-quiz']],
     ['課堂互動', ['show-lottery', 'show-buzzer', 'show-points', 'show-breakouts', 'show-raised-hands']],
     ['即時字幕', ['toggle-captions', 'caption-language-wrap']],
+    ['影音裝置', ['live-mic-source-wrap', 'live-camera-source-wrap']],
     ['課堂管理', ['allow-student-attachments', 'live-chat-export']],
   ];
   for (const [heading, ids] of menuGroups) {
@@ -73,6 +74,18 @@ const deviceButtons = {
   mic: [view.mic, view['preview-mic']],
   camera: [view.camera, view['preview-camera']],
   share: [view.share],
+};
+const deviceSourceSelects = {
+  mic: [view['preview-mic-source'], view['live-mic-source']].filter(Boolean),
+  camera: [view['preview-camera-source'], view['live-camera-source']].filter(Boolean),
+};
+const DEVICE_STORAGE_KEYS = {
+  mic: 'classroom-mic-device-id',
+  camera: 'classroom-camera-device-id',
+};
+const selectedDevices = {
+  mic: readSavedDeviceId('mic'),
+  camera: readSavedDeviceId('camera'),
 };
 let micCheck;
 let deviceGeneration = 0;
@@ -1039,6 +1052,145 @@ async function syncTracks() {
   ));
 }
 
+function readSavedDeviceId(key) {
+  try {
+    return localStorage.getItem(DEVICE_STORAGE_KEYS[key]) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveDeviceId(key, deviceId) {
+  selectedDevices[key] = deviceId;
+  try {
+    if (deviceId) localStorage.setItem(DEVICE_STORAGE_KEYS[key], deviceId);
+    else localStorage.removeItem(DEVICE_STORAGE_KEYS[key]);
+  } catch { /* Continue with in-memory preference when storage is blocked. */ }
+}
+
+function buildMediaConstraints(key, deviceId = selectedDevices[key]) {
+  if (key === 'mic') {
+    return { audio: deviceId ? { deviceId: { exact: deviceId } } : true, video: false };
+  }
+  return { audio: false, video: deviceId ? { deviceId: { exact: deviceId } } : true };
+}
+
+async function captureUserMedia(key, preferredId = selectedDevices[key]) {
+  try {
+    return await navigator.mediaDevices.getUserMedia(buildMediaConstraints(key, preferredId));
+  } catch (error) {
+    const canFallback = preferredId && (error?.name === 'OverconstrainedError' || error?.name === 'NotFoundError');
+    if (!canFallback) throw error;
+    saveDeviceId(key, '');
+    const fallbackLabel = key === 'mic' ? '麥克風' : '相機';
+    status(`先前選擇的${fallbackLabel}已無法使用，已改用系統預設裝置。`);
+    return navigator.mediaDevices.getUserMedia(buildMediaConstraints(key, ''));
+  }
+}
+
+async function refreshDeviceLists() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  let allDevices = [];
+  try {
+    allDevices = await navigator.mediaDevices.enumerateDevices();
+  } catch {
+    return;
+  }
+  const kindMap = {
+    mic: ['audioinput', '系統預設麥克風', '麥克風'],
+    camera: ['videoinput', '系統預設相機', '相機'],
+  };
+  for (const [key, [kind, defaultLabel, fallbackPrefix]] of Object.entries(kindMap)) {
+    const selects = deviceSourceSelects[key];
+    if (!selects.length) continue;
+    const rawList = allDevices.filter(device => device.kind === kind);
+    const hasRealIds = rawList.some(device => Boolean(device.deviceId));
+    const seen = new Set();
+    const items = [];
+    let index = 1;
+    for (const device of rawList) {
+      if (hasRealIds && (!device.deviceId || seen.has(device.deviceId))) continue;
+      if (device.deviceId) seen.add(device.deviceId);
+      const label = device.label?.trim() || `${fallbackPrefix} ${index}（授權後顯示名稱）`;
+      items.push({ value: device.deviceId || '', label });
+      index++;
+    }
+    const activeId = selectedDevices[key];
+    const displayValue = hasRealIds && activeId && !items.some(item => item.value === activeId)
+      ? ''
+      : activeId;
+    for (const select of selects) {
+      select.replaceChildren(
+        new Option(defaultLabel, '', false, !displayValue),
+        ...items
+          .filter(item => item.value)
+          .map(item => new Option(item.label, item.value, false, item.value === displayValue)),
+      );
+      if (!hasRealIds && items.length > 0 && !select.options.length) {
+        select.append(new Option(defaultLabel, '', true, true));
+      }
+      select.value = displayValue;
+    }
+  }
+}
+
+function bindTrackEnded(key, track) {
+  track.onended = () => {
+    if (devices[key] !== track) return;
+    stopDevice(key);
+    updateControls();
+    syncTracks().catch(report);
+    void refreshDeviceLists();
+  };
+}
+
+async function switchDeviceSource(key, nextDeviceId) {
+  const current = session;
+  const generation = deviceGeneration;
+  const previousId = selectedDevices[key];
+  saveDeviceId(key, nextDeviceId);
+  for (const select of deviceSourceSelects[key]) select.value = nextDeviceId;
+  if (!devices[key]) return;
+  const buttons = deviceButtons[key];
+  const selects = deviceSourceSelects[key];
+  for (const button of buttons) button.disabled = true;
+  for (const select of selects) select.disabled = true;
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('請使用 localhost 或受信任的 HTTPS 開啟會議。');
+    }
+    const stream = await captureUserMedia(key, nextDeviceId);
+    const [newTrack] = key === 'mic' ? stream.getAudioTracks() : stream.getVideoTracks();
+    if (session !== current || deviceGeneration !== generation) {
+      for (const captured of stream.getTracks()) captured.stop();
+      return;
+    }
+    if (!newTrack) {
+      for (const captured of stream.getTracks()) captured.stop();
+      throw new Error('未取得所選的影音來源。');
+    }
+    const oldTrack = devices[key];
+    devices[key] = newTrack;
+    bindTrackEnded(key, newTrack);
+    oldTrack?.stop();
+    updateControls();
+    await syncTracks();
+    void refreshDeviceLists();
+    if (session === current && deviceGeneration === generation) {
+      status(key === 'mic' ? '已切換麥克風來源。' : '已切換相機來源。');
+    }
+  } catch (error) {
+    saveDeviceId(key, previousId);
+    for (const select of deviceSourceSelects[key]) select.value = previousId;
+    if (session === current && deviceGeneration === generation) {
+      status(error.name === 'NotAllowedError' ? '未取得新裝置權限，已保留原裝置。' : error.message);
+    }
+  } finally {
+    for (const button of buttons) button.disabled = false;
+    for (const select of selects) select.disabled = false;
+  }
+}
+
 async function toggleDevice(key) {
   const current = session;
   const generation = deviceGeneration;
@@ -1059,7 +1211,7 @@ async function toggleDevice(key) {
         : { video: true };
       const stream = key === 'share'
         ? await navigator.mediaDevices.getDisplayMedia(displayOptions)
-        : await navigator.mediaDevices.getUserMedia({ audio: key === 'mic', video: key === 'camera' });
+        : await captureUserMedia(key);
       const [track] = key === 'mic' ? stream.getAudioTracks() : stream.getVideoTracks();
       if (session !== current || deviceGeneration !== generation) {
         for (const captured of stream.getTracks()) captured.stop();
@@ -1083,12 +1235,8 @@ async function toggleDevice(key) {
           }).catch(report);
         };
       }
-      track.onended = () => {
-        if (devices[key] !== track) return;
-        stopDevice(key);
-        updateControls();
-        syncTracks().catch(report);
-      };
+      bindTrackEnded(key, track);
+      if (key !== 'share') void refreshDeviceLists();
     }
     updateControls();
     await syncTracks();
@@ -1111,6 +1259,17 @@ for (const [key, buttons] of Object.entries(deviceButtons)) {
     void toggleDevice(key);
   });
 }
+for (const [key, selects] of Object.entries(deviceSourceSelects)) {
+  for (const select of selects) {
+    select.addEventListener('change', () => {
+      void switchDeviceSource(key, select.value);
+    });
+  }
+}
+navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+  void refreshDeviceLists();
+});
+void refreshDeviceLists();
 if (view['group-panel']) {
   view['group-panel'].addEventListener('pointerdown', resumeVisibleVideos, { passive: true });
 }

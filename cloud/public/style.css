@@ -45,6 +45,8 @@ button:disabled { cursor: wait; opacity: .55; }
 .leave:hover { background: #97515c; }
 #closed-class, #fixed-wait { max-width: 30rem; margin-inline: auto; padding: 2rem 1.75rem; text-align: center; display: grid; gap: .8rem; justify-items: center; }
 #closed-class p, #fixed-wait p { margin: 0; }
+#fixed-wait { max-width: 36rem; width: min(36rem, calc(100% - 2rem)); }
+#fixed-wait p, #closed-class p { text-wrap: balance; word-break: keep-all; line-break: strict; overflow-wrap: anywhere; }
 .entry-layout { width: 100%; display: grid; gap: 1rem; }
 #entry {
   width: 100%;
@@ -1015,6 +1017,46 @@ button:disabled { cursor: wait; opacity: .55; }
 #preview-camera { --control-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Crect x='3' y='6' width='13' height='12' rx='2'/%3E%3Cpath d='m16 10 5-3v10l-5-3'/%3E%3C/svg%3E"); }
 .mic-check { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: .75rem; }
 .mic-check meter { width: 100%; }
+.preview-device-sources {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+}
+.device-source-field {
+  display: grid;
+  gap: .28rem;
+  min-width: 0;
+  font-size: .8rem;
+  color: var(--muted, #a9bbc2);
+}
+.device-source-field span {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.device-source-field select {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.2rem;
+  padding: .35rem .5rem;
+  border-radius: .5rem;
+  font-size: .84rem;
+}
+.classroom-light .device-source-field {
+  color: var(--muted);
+}
+.classroom-light .device-source-field select {
+  border: 1px solid #d2c9e3;
+  background: var(--workspace);
+  color: var(--ink);
+}
+.classroom-light #light-tools-menu .device-source-menu {
+  grid-column: 1 / -1;
+}
+@media (max-width: 520px) {
+  .preview-device-sources {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 video { width: 100%; height: 100%; display: block; object-fit: contain; }
 figcaption { position: absolute; bottom: .75rem; left: .75rem; max-width: calc(100% - 1.5rem); overflow-wrap: anywhere; padding: .25rem .6rem; border-radius: .35rem; background: #10191de6; }
 nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; margin-top: 1rem; }

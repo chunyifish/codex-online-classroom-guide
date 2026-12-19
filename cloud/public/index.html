@@ -54,6 +54,20 @@
             <button id="preview-mic" type="button" aria-pressed="false">開啟麥克風</button>
             <button id="preview-camera" type="button" aria-pressed="false">開啟相機</button>
           </div>
+          <div class="preview-device-sources" role="group" aria-label="麥克風與相機來源">
+            <label class="device-source-field" for="preview-mic-source">
+              <span>麥克風來源</span>
+              <select id="preview-mic-source" aria-label="選擇麥克風來源">
+                <option value="">系統預設麥克風</option>
+              </select>
+            </label>
+            <label class="device-source-field" for="preview-camera-source">
+              <span>相機來源</span>
+              <select id="preview-camera-source" aria-label="選擇相機來源">
+                <option value="">系統預設相機</option>
+              </select>
+            </label>
+          </div>
           <div id="mic-check" class="mic-check" hidden>
             <label for="mic-level">麥克風音量</label>
             <meter id="mic-level" min="0" max="1" value="0"></meter>
@@ -160,6 +174,18 @@
           <label id="caption-language-wrap" class="caption-menu-language" hidden>
             <span>字幕語言</span>
             <select id="caption-language" aria-label="選擇即時字幕語言"></select>
+          </label>
+          <label id="live-mic-source-wrap" class="caption-menu-language device-source-menu">
+            <span>麥克風</span>
+            <select id="live-mic-source" aria-label="切換麥克風來源">
+              <option value="">系統預設麥克風</option>
+            </select>
+          </label>
+          <label id="live-camera-source-wrap" class="caption-menu-language device-source-menu">
+            <span>相機</span>
+            <select id="live-camera-source" aria-label="切換相機來源">
+              <option value="">系統預設相機</option>
+            </select>
           </label>
           <button id="allow-student-attachments" type="button" aria-pressed="false" hidden>學生附件：關閉</button>
           <button id="live-chat-export" type="button" hidden>下載課堂留言</button>
