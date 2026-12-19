@@ -23,11 +23,13 @@ main { width: min(1040px, 100% - 2rem); margin: 0 auto; padding: 1.25rem 0 2rem;
 header { border-bottom: 1px solid #34464d; margin-bottom: 1.5rem; padding-bottom: .35rem; }
 h1 { font-size: 1.25rem; margin: 0 0 .5rem; }
 .classroom-brand { display: flex; align-items: center; gap: .65rem; line-height: 1.3; }
-.classroom-brand img { flex: none; object-fit: contain; border-radius: .45rem; background: white; }
+.classroom-brand img:not(.soil-logo) { flex: none; object-fit: contain; border-radius: .45rem; background: white; }
 .classroom-brand-unit { display: block; color: #cedfe3; font-size: .875rem; font-weight: 600; }
-.classroom-brand-title { display: block; font-size: clamp(1rem, 2.5vw, 1.25rem); }
-.fixed-entry-page #app-title, #teacher-entry-loading { display: none; }
-.fixed-entry-page #classroom-brand[hidden] { display: flex !important; }
+.classroom-brand-unit:empty { display: none; }
+.soil-logo { display: block; width: 12rem; max-width: 100%; height: auto; }
+html:not(.classroom-light) .soil-logo { background: white; padding: .25rem .5rem; border-radius: .5rem; }
+.history-top .soil-logo { width: 9rem; }
+#teacher-entry-loading { display: none; }
 .fixed-teacher-loading #teacher-entry-loading { display: block; }
 h2 { margin: 0 0 .35rem; font-size: 1.35rem; }
 form { max-width: 28rem; padding: 1.5rem; display: grid; gap: .7rem; background: #1d2a31; border-radius: 1rem; }
@@ -1101,17 +1103,6 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
   color: var(--ink);
 }
 .classroom-light main > header { border-color: var(--line); }
-.classroom-light .brand-fallback::before {
-  content: '教';
-  display: grid;
-  place-items: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  border-radius: .65rem;
-  background: var(--selected);
-  color: var(--accent);
-  font: bold 1.3rem Georgia, serif;
-}
 .classroom-light :is(.classroom-brand-unit, .connection-detail, #status, #group-settings, .cloud-words small, .chat-empty, .chat-time, .pinned-meta) { color: var(--muted); }
 .classroom-light #show-class-history { background: var(--selected); color: var(--accent); }
 .classroom-light #show-class-history:hover { border-color: var(--accent); }
@@ -1231,19 +1222,9 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
 .classroom-light .room-brand { margin: 0; padding-inline-end: .6rem; border: 0; border-inline-end: 1px solid var(--line); }
 .classroom-light .room-brand h1 { margin: 0; }
 .classroom-light .room-brand .classroom-brand { gap: .38rem; }
-.classroom-light .room-brand .classroom-brand img, .classroom-light .room-brand .brand-fallback::before {
-  width: 1.85rem;
-  height: 1.85rem;
-}
+.room-brand .soil-logo { width: 7.5rem; }
+.classroom-light .room-brand .classroom-brand img:not(.soil-logo) { width: 1.85rem; height: 1.85rem; }
 .classroom-light .room-brand .classroom-brand-unit { font-size: .78rem; }
-.classroom-light .room-brand .classroom-brand-title {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 .classroom-light .room-heading h2 { font-size: clamp(1rem, 1.65vw, 1.25rem); }
 .classroom-light .room-heading .connection-detail { font-size: .78rem; }
 .classroom-light .room-heading .connection-detail[data-state="ready"] {
@@ -1689,6 +1670,7 @@ nav, .invite { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap;
   .classroom-light .room-heading #group-settings { grid-column: 1 / -1; grid-row: 3; margin: 0; }
   .classroom-light .room-heading #group-settings .group-tools { position: static; margin-top: .35rem; min-width: 0; }
   .classroom-light .room-heading .invite:has(input:not([hidden])) { grid-column: 1 / -1; grid-row: 4; margin: 0; }
+  .room-brand .soil-logo { content: url("./soil-meet-icon.svg"); width: 2rem; }
   .classroom-light .room-brand .classroom-brand-unit {
     position: absolute;
     width: 1px;

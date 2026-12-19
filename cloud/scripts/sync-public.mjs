@@ -9,6 +9,8 @@ const targetDir = join(root, 'public');
 // group.js 由 cloud/public/group.js 維護（支援 Cloudflare Realtime SFU），其餘共用檔案自根目錄 public/ 同步。
 const sharedFiles = [
   'index.html',
+  'soil-meet-logo.svg',
+  'soil-meet-icon.svg',
   'style.css',
   'app.js',
   'classroom.js',

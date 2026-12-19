@@ -4,7 +4,7 @@ const endpoints = new Set([
 ]);
 const assets = new Set([
   '/', '/app.js', '/group.js', '/classroom.js', '/captions.js', '/breakout.js', '/download.js', '/lesson-recording.js',
-  '/teacher-tools.js', '/interact-tools.js', '/attachments.js', '/qrcode.js', '/style.css', '/capabilities',
+  '/teacher-tools.js', '/interact-tools.js', '/attachments.js', '/qrcode.js', '/style.css', '/soil-meet-logo.svg', '/soil-meet-icon.svg', '/capabilities',
 ]);
 const fixedPrefix = '/ntputec';
 const previewPrefix = '/tec';
@@ -16,10 +16,10 @@ function hasPrefix(path, prefix) {
 function fixedUnavailable() {
   return new Response(`<!doctype html><html lang="zh-Hant-TW"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>線上同步教學平台</title>
+    <title>SOIL Meet</title>
     <style>body{margin:2rem auto;padding:0 1rem;max-width:30rem;background:#131b21;color:#f0f5f6;
       font:1rem/1.6 system-ui,sans-serif}a{color:#a2e8d0}</style>
-    <main><p>線上同步教學平台</p><h1>目前無法確認上課狀態</h1>
+    <main><p>SOIL Meet</p><h1>目前無法確認上課狀態</h1>
     <p>教室服務暫時無法連線，請稍候再重新確認。</p><a href="">重新確認</a></main></html>`, {
     status: 503,
     headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },

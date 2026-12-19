@@ -19,6 +19,8 @@ const staticFiles = new Map([
   ['/teacher/history', ['history.html', 'text/html; charset=utf-8']],
   ['/download.js', ['download.js', 'text/javascript; charset=utf-8']],
   ['/qrcode.js', ['qrcode.js', 'text/javascript; charset=utf-8']],
+  ['/soil-meet-logo.svg', ['soil-meet-logo.svg', 'image/svg+xml']],
+  ['/soil-meet-icon.svg', ['soil-meet-icon.svg', 'image/svg+xml']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 
@@ -48,23 +50,22 @@ function escapeHtml(value) {
 function applyBrandOverrides(html, env) {
   let out = html;
   const unit = typeof env.CLASSROOM_BRAND_UNIT === 'string' ? env.CLASSROOM_BRAND_UNIT.trim() : '';
+  // 舊站可能仍帶有成對的學校抬頭與校徽設定。
+  if (/^(?:國立)?[臺台]北大學|^北大師培/.test(unit)) return html;
   if (unit) {
     const safeUnit = escapeHtml(unit);
     out = out
-      .replace('同步教室｜線上同步教學平台', `${safeUnit}｜線上同步教學平台`)
-      .replace('id="classroom-brand-unit">同步教室<', `id="classroom-brand-unit">${safeUnit}<`)
-      .replace('這是同步教室的固定學生入口。', `這是${safeUnit}的固定學生入口。`);
+      .replace('<title>SOIL Meet</title>', () => `<title>${safeUnit}｜SOIL Meet</title>`)
+      .replace('id="classroom-brand-unit"><', () => `id="classroom-brand-unit">${safeUnit}<`)
+      .replace('這是 SOIL Meet 的固定學生入口。', () => `這是${safeUnit}的固定學生入口。`);
   }
   const logoRaw = typeof env.CLASSROOM_BRAND_LOGO === 'string' ? env.CLASSROOM_BRAND_LOGO.trim() : '';
   if (logoRaw) {
     try {
       const parsed = new URL(logoRaw);
-      if (parsed.protocol === 'https:') {
+      if (parsed.protocol === 'https:' && !/(^|\.)ntpu\.edu\.tw$/.test(parsed.hostname)) {
         const imgTag = `<img src="${escapeHtml(parsed.href)}" width="44" height="44" alt="" loading="lazy" referrerpolicy="no-referrer">`;
-        out = out.replace(
-          '<span class="classroom-brand brand-fallback" id="classroom-brand" hidden>',
-          `<span class="classroom-brand" id="classroom-brand" hidden>${imgTag}`,
-        );
+        out = out.replace('<span class="classroom-brand" id="classroom-brand">', match => match + imgTag);
       }
     } catch { /* Ignore invalid logo URLs and keep the fallback emblem. */ }
   }
@@ -149,6 +150,7 @@ export default {
         const assetBase = routePrefix;
         html = html
           .replace('href="/style.css"', `href="${assetBase}/style.css"`)
+          .replaceAll('"/soil-meet-', `"${assetBase}/soil-meet-`)
           .replace('src="/app.js"', `src="${assetBase}/app.js"`)
           .replace('src="/history-page.js"', `src="${assetBase}/history-page.js"`)
           .replace('href="/ntputec/teacher/history"', `href="${assetBase}/teacher/history"`)

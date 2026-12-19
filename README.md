@@ -1,4 +1,8 @@
-# 自建線上同步教學平台
+# SOIL Meet｜自建線上同步教學平台
+
+<img src="public/soil-meet-logo.svg" alt="SOIL Meet" width="260">
+
+[圖解使用說明書](docs/USER-GUIDE.md) · [學生入班](docs/USER-GUIDE.md#student) · [雲端版與本機自架版比較](docs/EDITIONS-HIGHLIGHTS.md)
 
 ## 作者與使用說明
 

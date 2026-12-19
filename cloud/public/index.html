@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>線上會議</title>
+  <title>SOIL Meet</title>
   <script>
     {
       const page = document.documentElement;
@@ -16,12 +16,12 @@
       const theme = searchParams.get('theme') ?? page.dataset.classroomTheme;
       if (!searchParams.has('demo') && theme === 'light') page.classList.add('classroom-light');
       if (fixedPath) {
-        document.title = '同步教室｜線上同步教學平台';
         page.classList.add('fixed-entry-page');
         if (fixedPath[2] === 'teacher') page.classList.add('fixed-teacher-loading');
       }
     }
   </script>
+  <link rel="icon" type="image/svg+xml" href="/soil-meet-icon.svg">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -29,12 +29,9 @@
   <main>
     <header>
       <h1>
-        <span id="app-title">線上會議</span>
-        <span class="classroom-brand brand-fallback" id="classroom-brand" hidden>
-          <span>
-            <span class="classroom-brand-unit" id="classroom-brand-unit">同步教室</span>
-            <span class="classroom-brand-title" id="classroom-brand-title">線上同步教學平台</span>
-          </span>
+        <span class="classroom-brand" id="classroom-brand">
+          <img class="soil-logo" src="/soil-meet-logo.svg" alt="SOIL Meet">
+          <span class="classroom-brand-unit" id="classroom-brand-unit"></span>
         </span>
       </h1>
     </header>
@@ -121,7 +118,7 @@
     </div>
     <section id="fixed-wait" class="activity-panel" aria-labelledby="fixed-wait-title" hidden>
       <h2 id="fixed-wait-title">正在查詢上課狀態…</h2>
-      <p id="fixed-wait-detail" role="status">這是同步教室的固定學生入口。</p>
+      <p id="fixed-wait-detail" role="status">這是 SOIL Meet 的固定學生入口。</p>
       <button id="fixed-refresh" type="button">重新確認</button>
     </section>
     <section id="closed-class" class="activity-panel" hidden>

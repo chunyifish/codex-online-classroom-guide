@@ -17,6 +17,8 @@ const files = new Map([
   ['/attachments.js', ['attachments.js', 'text/javascript; charset=utf-8']],
   ['/download.js', ['download.js', 'text/javascript; charset=utf-8']],
   ['/qrcode.js', ['qrcode.js', 'text/javascript; charset=utf-8']],
+  ['/soil-meet-logo.svg', ['soil-meet-logo.svg', 'image/svg+xml']],
+  ['/soil-meet-icon.svg', ['soil-meet-icon.svg', 'image/svg+xml']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 const rooms = new Map();
@@ -217,6 +219,7 @@ async function handle(req, res) {
     let body = await readFile(new URL('./public/' + name, import.meta.url));
     if (fixed && path === '/') {
       body = body.toString().replace('href="/style.css"', 'href="/ntputec/style.css"')
+        .replaceAll('"/soil-meet-', '"/ntputec/soil-meet-')
         .replace('src="/app.js"', 'src="/ntputec/app.js"');
       if (localPath !== '/teacher') {
         body = body.replace('<form id="entry">', '<form id="entry" hidden>')
@@ -990,5 +993,5 @@ const server = TLS_CERT
   ? createHttpsServer({ cert: await readFile(TLS_CERT), key: await readFile(TLS_KEY) }, listener)
   : createServer(listener);
 server.listen(Number(MEETING_PORT), MEETING_HOST, () => {
-  console.log('線上會議：' + (TLS_CERT ? 'https' : 'http') + '://' + MEETING_HOST + ':' + server.address().port);
+  console.log('SOIL Meet：' + (TLS_CERT ? 'https' : 'http') + '://' + MEETING_HOST + ':' + server.address().port);
 });

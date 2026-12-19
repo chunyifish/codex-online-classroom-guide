@@ -92,7 +92,7 @@ export function loadLocalConfig(configPath = defaultConfigPath) {
     configPath,
     name,
     entryPrefix,
-    brandUnit: parsed.vars?.CLASSROOM_BRAND_UNIT || '同步教室',
+    brandUnit: parsed.vars?.CLASSROOM_BRAND_UNIT || 'SOIL Meet',
     brandLogo: parsed.vars?.CLASSROOM_BRAND_LOGO || '',
     captionModel: parsed.vars?.GEMINI_CAPTION_MODEL || 'gemini-3.8-flash',
     r2Bucket,

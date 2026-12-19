@@ -414,18 +414,41 @@ test('Worker 靜態 HTML 注入明亮主題與固定入口路徑改寫', async (
   assert.equal(roomRes.status, 200);
 });
 
+test('SOIL Meet 師生與紀錄頁即使有舊站設定也不載入校名或校徽', async () => {
+  const env = {
+    CLASSROOM_BRAND_UNIT: '國立臺北大學師培中心',
+    CLASSROOM_BRAND_LOGO: 'https://example.edu.tw/legacy.png',
+    ASSETS: {
+      async fetch(request) {
+        return new Response(await readFile(new URL('../public' + new URL(request.url).pathname, import.meta.url)));
+      },
+    },
+  };
+  for (const path of ['/ntputec', '/ntputec/teacher', '/ntputec/teacher/history']) {
+    const response = await worker.fetch(new Request('https://example.org' + path), env);
+    const html = await response.text();
+    assert.doesNotMatch(html, /臺北大學|師培中心|legacy.png/);
+    assert.match(html, /<title>(課堂紀錄｜)?SOIL Meet<\/title>/);
+    for (const name of ['logo', 'icon']) {
+      const url = '/ntputec/soil-meet-' + name + '.svg';
+      assert.ok(html.includes('"' + url + '"'));
+      const image = await worker.fetch(new Request('https://example.org' + url), env);
+      assert.equal(image.headers.get('Content-Type'), 'image/svg+xml');
+      assert.match(await image.text(), /<svg .*aria-label="SOIL Meet"/);
+    }
+  }
+  const logoOnly = await worker.fetch(new Request('https://example.org/ntputec/teacher'), {
+    ASSETS: env.ASSETS,
+    CLASSROOM_BRAND_LOGO: 'https://www.ntpu.edu.tw/logo.png',
+  });
+  assert.doesNotMatch(await logoOnly.text(), /ntpu\.edu\.tw/);
+});
+
 test('Worker 透過選用環境變數注入自訂單位抬頭與標誌', async () => {
-  const sampleHtml = [
-    '<!doctype html><html><head><script>document.title = \'同步教室｜線上同步教學平台\';</script>',
-    '<link href="/style.css"><script src="/app.js"></script></head><body>',
-    '<span class="classroom-brand brand-fallback" id="classroom-brand" hidden>',
-    '<span id="classroom-brand-unit">同步教室</span></span>',
-    '<form id="entry"></form><section id="fixed-wait" class="activity-panel" hidden>',
-    '<p id="fixed-wait-detail">這是同步教室的固定學生入口。</p></section></body></html>',
-  ].join('');
+  const sampleHtml = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   const env = {
     CLASSROOM_DEFAULT_THEME: 'light',
-    CLASSROOM_BRAND_UNIT: '國立臺北大學師培中心',
+    CLASSROOM_BRAND_UNIT: '示範教室',
     CLASSROOM_BRAND_LOGO: 'https://example.edu.tw/logo.png',
     ASSETS: {
       async fetch() {
@@ -439,10 +462,11 @@ test('Worker 透過選用環境變數注入自訂單位抬頭與標誌', async (
   };
   const res = await worker.fetch(new Request('https://classroom.workers.dev/ntputec/teacher'), env);
   const html = await res.text();
-  assert.match(html, /國立臺北大學師培中心｜線上同步教學平台/);
-  assert.match(html, /id="classroom-brand-unit">國立臺北大學師培中心</);
-  assert.match(html, /這是國立臺北大學師培中心的固定學生入口。/);
-  assert.match(html, /<span class="classroom-brand" id="classroom-brand" hidden><img src="https:\/\/example\.edu\.tw\/logo\.png"/);
+  assert.match(html, /示範教室｜SOIL Meet/);
+  assert.match(html, /class="soil-logo"[^>]+alt="SOIL Meet"/);
+  assert.match(html, /id="classroom-brand-unit">示範教室</);
+  assert.match(html, /這是示範教室的固定學生入口。/);
+  assert.match(html, /<span class="classroom-brand" id="classroom-brand"><img src="https:\/\/example\.edu\.tw\/logo\.png"/);
 });
 
 test('建立 Realtime 影音工作階段時送出無主體的 POST，並清除憑證尾端換行', async t => {

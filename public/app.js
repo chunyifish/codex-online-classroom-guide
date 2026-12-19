@@ -31,15 +31,6 @@ if (lightTheme) {
   mediaControls.insertBefore(view['raise-hand'], view['record-lesson']);
   tools.before(view.share);
   tools.append(view['light-tools'], view.leave, view['end-lesson']);
-  const brandImage = view['classroom-brand'].querySelector('img');
-  if (brandImage) {
-    const showBrandFallback = () => {
-      brandImage.hidden = true;
-      view['classroom-brand'].classList.add('brand-fallback');
-    };
-    brandImage.addEventListener('error', showBrandFallback, { once: true });
-    if (brandImage.complete && !brandImage.naturalWidth) showBrandFallback();
-  }
   const menu = view['light-tools-menu'];
   const menuGroups = [
     ['互動出題', ['show-quiz']],
@@ -164,7 +155,6 @@ function saveClass(record) {
 
 function showClassEntry(title) {
   classroomEntry = true;
-  useClassroomTitle();
   view.entry.closest('.entry-layout').classList.toggle('teacher-home', !title);
   view['entry-role-badge'].hidden = false;
   view['entry-role-badge'].textContent = title ? '學生入班' : '教師開課';
@@ -187,12 +177,6 @@ if (view['toggle-teacher-code']) {
     view['toggle-teacher-code'].setAttribute('aria-pressed', String(!showing));
     view['toggle-teacher-code'].setAttribute('aria-label', showing ? '顯示密碼' : '隱藏密碼');
   });
-}
-
-function useClassroomTitle() {
-  document.title = `${view['classroom-brand-unit'].textContent}｜${view['classroom-brand-title'].textContent}`;
-  view['app-title'].hidden = true;
-  view['classroom-brand'].hidden = false;
 }
 
 function buildStudentInviteUrl(room) {
@@ -228,7 +212,7 @@ function openInviteQrDialog({ url, subtitle = '', filenameBase = '' }) {
     report(error);
     return;
   }
-  qrCurrent = { url, filenameBase: filenameBase || view['classroom-brand-unit']?.textContent || '同步教室' };
+  qrCurrent = { url, filenameBase: filenameBase || view['classroom-brand-unit']?.textContent || 'SOIL Meet' };
   const cleanSubtitle = String(subtitle ?? '').trim();
   view['invite-qr-subtitle'].textContent = cleanSubtitle;
   view['invite-qr-subtitle'].hidden = !cleanSubtitle;
@@ -252,8 +236,8 @@ function configureTeacherTools(pollSupported = true) {
       const lessonName = view['lesson-title'].value.trim();
       openInviteQrDialog({
         url: buildStudentInviteUrl(),
-        subtitle: lessonName || '同步教室固定學生入口',
-        filenameBase: lessonName || view['classroom-brand-unit']?.textContent || '同步教室',
+        subtitle: lessonName || 'SOIL Meet 固定學生入口',
+        filenameBase: lessonName || view['classroom-brand-unit']?.textContent || 'SOIL Meet',
       });
     };
   }
@@ -266,7 +250,6 @@ function configureTeacherTools(pollSupported = true) {
 
 function showClassEnded(title) {
   closeInviteQrDialog();
-  useClassroomTitle();
   if (session) leave();
   else stopDevices();
   saveClass(null);
@@ -296,7 +279,6 @@ async function checkFixedEntry() {
   if (session || view['fixed-refresh'].disabled) return;
   clearTimeout(fixedTimer);
   view['fixed-refresh'].disabled = true;
-  useClassroomTitle();
   if (fixedTeacher) {
     showClassEntry();
     configureTeacherTools();
@@ -1318,7 +1300,7 @@ if (view['show-qr']) {
     openInviteQrDialog({
       url: view.link.value,
       subtitle: lessonName || '掃描立即加入會議',
-      filenameBase: lessonName || view['classroom-brand-unit']?.textContent || '同步教室',
+      filenameBase: lessonName || view['classroom-brand-unit']?.textContent || 'SOIL Meet',
     });
   });
 }
