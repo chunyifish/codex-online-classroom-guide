@@ -80,6 +80,7 @@ const selectedDevices = {
 };
 let micCheck;
 let deviceGeneration = 0;
+let deviceListRequest = 0;
 let session;
 let connection;
 let classroomEntry = false;
@@ -1063,21 +1064,24 @@ async function captureUserMedia(key, preferredId = selectedDevices[key]) {
   } catch (error) {
     const canFallback = preferredId && (error?.name === 'OverconstrainedError' || error?.name === 'NotFoundError');
     if (!canFallback) throw error;
+    const stream = await navigator.mediaDevices.getUserMedia(buildMediaConstraints(key, ''));
     saveDeviceId(key, '');
     const fallbackLabel = key === 'mic' ? '麥克風' : '相機';
     status(`先前選擇的${fallbackLabel}已無法使用，已改用系統預設裝置。`);
-    return navigator.mediaDevices.getUserMedia(buildMediaConstraints(key, ''));
+    return stream;
   }
 }
 
 async function refreshDeviceLists() {
   if (!navigator.mediaDevices?.enumerateDevices) return;
+  const request = ++deviceListRequest;
   let allDevices = [];
   try {
     allDevices = await navigator.mediaDevices.enumerateDevices();
   } catch {
     return;
   }
+  if (request !== deviceListRequest) return;
   const kindMap = {
     mic: ['audioinput', '系統預設麥克風', '麥克風'],
     camera: ['videoinput', '系統預設相機', '相機'],
@@ -1086,32 +1090,33 @@ async function refreshDeviceLists() {
     const selects = deviceSourceSelects[key];
     if (!selects.length) continue;
     const rawList = allDevices.filter(device => device.kind === kind);
-    const hasRealIds = rawList.some(device => Boolean(device.deviceId));
     const seen = new Set();
     const items = [];
     let index = 1;
     for (const device of rawList) {
-      if (hasRealIds && (!device.deviceId || seen.has(device.deviceId))) continue;
-      if (device.deviceId) seen.add(device.deviceId);
+      if (!device.deviceId || seen.has(device.deviceId)) continue;
+      seen.add(device.deviceId);
       const label = device.label?.trim() || `${fallbackPrefix} ${index}（授權後顯示名稱）`;
-      items.push({ value: device.deviceId || '', label });
+      items.push({ value: device.deviceId, label });
       index++;
     }
     const activeId = selectedDevices[key];
-    const displayValue = hasRealIds && activeId && !items.some(item => item.value === activeId)
-      ? ''
-      : activeId;
+    const pending = activeId && !seen.has(activeId);
     for (const select of selects) {
       select.replaceChildren(
-        new Option(defaultLabel, '', false, !displayValue),
-        ...items
-          .filter(item => item.value)
-          .map(item => new Option(item.label, item.value, false, item.value === displayValue)),
+        new Option(defaultLabel, ''),
+        ...items.map(item => new Option(item.label, item.value)),
       );
-      if (!hasRealIds && items.length > 0 && !select.options.length) {
-        select.append(new Option(defaultLabel, '', true, true));
+      if (pending) {
+        const option = new Option(`已記住的${fallbackPrefix}（開啟時確認）`, activeId);
+        option.disabled = true;
+        select.append(option);
+      } else if (!items.length) {
+        select.options[0].text = rawList.length
+          ? `請先開啟${fallbackPrefix}並授權`
+          : `尚未偵測到${fallbackPrefix}`;
       }
-      select.value = displayValue;
+      select.value = activeId;
     }
   }
 }
@@ -1120,7 +1125,10 @@ function bindTrackEnded(key, track) {
   track.onended = () => {
     if (devices[key] !== track) return;
     stopDevice(key);
-    updateControls();
+    if (key !== 'share') {
+      const label = key === 'mic' ? '麥克風' : '相機';
+      status(`${label}已中斷，請確認來源後重新開啟。`);
+    }
     syncTracks().catch(report);
     void refreshDeviceLists();
   };
@@ -1130,9 +1138,10 @@ async function switchDeviceSource(key, nextDeviceId) {
   const current = session;
   const generation = deviceGeneration;
   const previousId = selectedDevices[key];
+  const oldTrack = devices[key];
   saveDeviceId(key, nextDeviceId);
   for (const select of deviceSourceSelects[key]) select.value = nextDeviceId;
-  if (!devices[key]) return;
+  if (!oldTrack) return;
   const buttons = deviceButtons[key];
   const selects = deviceSourceSelects[key];
   for (const button of buttons) button.disabled = true;
@@ -1143,7 +1152,7 @@ async function switchDeviceSource(key, nextDeviceId) {
     }
     const stream = await captureUserMedia(key, nextDeviceId);
     const [newTrack] = key === 'mic' ? stream.getAudioTracks() : stream.getVideoTracks();
-    if (session !== current || deviceGeneration !== generation) {
+    if (session !== current || deviceGeneration !== generation || devices[key] !== oldTrack) {
       for (const captured of stream.getTracks()) captured.stop();
       return;
     }
@@ -1151,14 +1160,24 @@ async function switchDeviceSource(key, nextDeviceId) {
       for (const captured of stream.getTracks()) captured.stop();
       throw new Error('未取得所選的影音來源。');
     }
-    const oldTrack = devices[key];
     devices[key] = newTrack;
     bindTrackEnded(key, newTrack);
-    oldTrack?.stop();
+    try {
+      await syncTracks();
+    } catch (error) {
+      if (devices[key] === newTrack && session === current && deviceGeneration === generation) {
+        devices[key] = oldTrack.readyState === 'live' ? oldTrack : null;
+        newTrack.stop();
+        updateControls();
+        await syncTracks();
+      }
+      throw error;
+    } finally {
+      if (devices[key] !== oldTrack) oldTrack.stop();
+    }
     updateControls();
-    await syncTracks();
-    void refreshDeviceLists();
-    if (session === current && deviceGeneration === generation) {
+    if (session === current && deviceGeneration === generation &&
+        devices[key] === newTrack && selectedDevices[key] === nextDeviceId) {
       status(key === 'mic' ? '已切換麥克風來源。' : '已切換相機來源。');
     }
   } catch (error) {
@@ -1170,16 +1189,20 @@ async function switchDeviceSource(key, nextDeviceId) {
   } finally {
     for (const button of buttons) button.disabled = false;
     for (const select of selects) select.disabled = false;
+    void refreshDeviceLists();
   }
 }
 
 async function toggleDevice(key) {
   const current = session;
   const generation = deviceGeneration;
+  const preferredId = selectedDevices[key];
   if (key === 'share' && !current) return;
   const captureShareAudio = key === 'share' && Boolean(current?.group && current.shareAudio);
   const buttons = deviceButtons[key];
+  const selects = deviceSourceSelects[key] ?? [];
   for (const button of buttons) button.disabled = true;
+  for (const select of selects) select.disabled = true;
   try {
     if (devices[key]) {
       stopDevice(key);
@@ -1225,13 +1248,14 @@ async function toggleDevice(key) {
     if (captureShareAudio && devices.share && session === current && deviceGeneration === generation) {
       status(devices.shareAudio ? '正在分享畫面與教材音訊。' : '正在分享畫面。瀏覽器未提供教材音訊。');
     }
-    if (!current) status('');
+    if (!current && preferredId === selectedDevices[key]) status('');
   } catch (error) {
     if (session === current && deviceGeneration === generation) {
       status(error.name === 'NotAllowedError' ? '未取得裝置權限，或已取消分享。' : error.message);
     }
   } finally {
     for (const button of buttons) button.disabled = false;
+    for (const select of selects) select.disabled = false;
   }
 }
 
@@ -1248,8 +1272,10 @@ for (const [key, selects] of Object.entries(deviceSourceSelects)) {
     });
   }
 }
-navigator.mediaDevices?.addEventListener?.('devicechange', () => {
-  void refreshDeviceLists();
+navigator.mediaDevices?.addEventListener?.('devicechange', refreshDeviceLists);
+window.addEventListener('focus', refreshDeviceLists);
+view['light-tools-menu'].addEventListener('toggle', event => {
+  if (event.newState === 'open') void refreshDeviceLists();
 });
 void refreshDeviceLists();
 if (view['group-panel']) {

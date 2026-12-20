@@ -1,7 +1,12 @@
 # PROGRESS
 
-- **更新日期**：2026-12-19
+- **更新日期**：2026-12-20
 - **最新正式版本**：SOIL Meet D2，Worker `soil`，Version ID `8f2e1a4e-aa98-4f5b-a2f5-2b0b780671fe`，正式流量 100%。
+
+## 2026-12-20 影音來源切換與裝置偵測
+
+- GitHub main 已包含 58ad252 的課前與課中來源選單。本輪修正授權前提示、裝置記憶顯示、熱插拔清單更新與切換失敗回復。同步本機與雲端前端，未部署正式站。
+- Worker 測試 29/29 通過。使用 Python Playwright、Chrome 與 Node.js 執行 `python scripts/check-device-sources.py`，以本機課堂、合成軌道和模擬 SFU 客戶端驗證教師與手機寬度學生端，含重新載入、切換失敗、拔除與預設來源回復。實體多裝置及跨網路收聽仍待驗收。
 
 ## 2026-12-19 SOIL Meet D2 正式發布
 
