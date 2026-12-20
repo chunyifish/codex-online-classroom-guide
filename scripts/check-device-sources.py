@@ -15,7 +15,7 @@ window.captures = [];
 window.granted = false;
 media.enumerateDevices = async () => inputs.map(id => ({
   kind: id.startsWith('mic') ? 'audioinput' : 'videoinput',
-  deviceId: granted ? id : '', label: granted ? id : ''
+  deviceId: granted ? id : '', label: granted ? (window.labels?.[id] || id) : ''
 }));
 media.getUserMedia = async ({audio, video}) => {
   const id = (audio || video).deviceId?.exact || inputs.find(id => id.startsWith(audio ? 'mic' : 'camera'));
@@ -25,7 +25,9 @@ media.getUserMedia = async ({audio, video}) => {
                        : document.createElement('canvas').captureStream();
   const track = stream.getTracks()[0];
   track.sourceId = id;
+  track.getSettings = () => ({deviceId: id});
   captures.push(track);
+  if (window.delayMic && audio) await new Promise(resolve => {window.releaseMic = resolve});
   return stream;
 };
 window.refreshInputs = () => media.dispatchEvent(new Event('devicechange'));
@@ -101,6 +103,49 @@ def check(page, url, password):
     page.wait_for_function("sent.mic?.sourceId === 'mic2' && !localStorage.getItem('classroom-mic-device-id')")
     expect(page.locator('#live-mic-source')).to_have_value('')
     assert page.evaluate("sent.camera.sourceId === 'camera1'")
+    # Prefer a physical microphone array over USB, and handle either event order.
+    page.evaluate("""() => {
+      window.labels = {mic3:'USB Microphone Array', mic4:'麥克風陣列 (Realtek Audio)'};
+      inputs = ['mic3','mic4','camera1'];
+      window.before = captures.length;
+      refreshInputs();
+      sent.mic.stop();
+      sent.mic.dispatchEvent(new Event('ended'));
+    }""")
+    page.wait_for_function("sent.mic?.sourceId === 'mic4'")
+    expect(page.locator('#status-text')).to_contain_text('已自動切換至內建麥克風')
+    expect(page.locator('#live-mic-source')).to_have_value('mic4')
+    assert page.evaluate("captures.length === before+1 && sent.camera.sourceId === 'camera1'")
+    page.click('#light-tools')
+    page.locator('#live-mic-source').select_option('mic3')
+    page.keyboard.press('Escape')
+    page.wait_for_function("sent.mic?.sourceId === 'mic3'")
+    page.evaluate("inputs = ['mic4','camera1']; refreshInputs()")
+    page.wait_for_function("sent.mic?.sourceId === 'mic4'")
+    assert page.evaluate("localStorage.getItem('classroom-mic-device-id') === 'mic3'")
+    page.evaluate("inputs.push('mic3'); refreshInputs()")
+    page.click('#light-tools')
+    page.locator('#live-mic-source').select_option('mic3')
+    page.keyboard.press('Escape')
+    page.wait_for_function("sent.mic?.sourceId === 'mic3'")
+    page.evaluate("window.delayMic = true; inputs = ['mic4','camera1']; refreshInputs()")
+    page.wait_for_function("!!window.releaseMic")
+    page.click('#mic')
+    page.evaluate("releaseMic()")
+    page.wait_for_function("sent.mic === null && captures.at(-1).readyState === 'ended'")
+    expect(page.locator('#mic')).to_have_attribute('aria-pressed', 'false')
+    page.evaluate("window.delayMic = false; inputs.push('mic3'); refreshInputs()")
+    page.click('#mic')
+    page.wait_for_function("sent.mic?.sourceId === 'mic3'")
+    page.evaluate("""() => {
+      window.rejectNext = true;
+      inputs = ['mic4','camera1'];
+      sent.mic.stop();
+      sent.mic.dispatchEvent(new Event('ended'));
+    }""")
+    page.wait_for_function("sent.mic === null && captures.at(-1).readyState === 'ended'")
+    expect(page.locator('#status-text')).to_contain_text('無法自動切換')
+    assert page.evaluate("sent.camera.sourceId === 'camera1'")
     student = page.context.browser.new_page(viewport={'width': 390, 'height': 844})
     student.set_default_timeout(5000)
     student.add_init_script(MEDIA)
@@ -112,6 +157,18 @@ def check(page, url, password):
     student.click('#light-tools')
     student.locator('#live-camera-source').select_option('camera2')
     student.wait_for_function("window.sent?.camera?.sourceId === 'camera2'")
+    student.keyboard.press('Escape')
+    student.click('#mic')
+    student.wait_for_function("sent.mic?.sourceId === 'mic1'")
+    student.evaluate("""() => {
+      window.labels = {mic2:'Internal Microphone'};
+      inputs = ['mic2','camera2'];
+      sent.mic.stop();
+      sent.mic.dispatchEvent(new Event('ended'));
+      refreshInputs();
+    }""")
+    student.wait_for_function("sent.mic === null")
+    assert student.evaluate("!captures.some(t => t.sourceId === 'mic2')")
     student.close()
 
 

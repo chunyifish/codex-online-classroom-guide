@@ -81,6 +81,7 @@ const selectedDevices = {
 let micCheck;
 let deviceGeneration = 0;
 let deviceListRequest = 0;
+let recoveringMic;
 let session;
 let connection;
 let classroomEntry = false;
@@ -742,6 +743,7 @@ async function enterRoom() {
     view['direct-remote'].hidden = grouped;
     view['group-panel'].hidden = !grouped;
     if (lesson) {
+      current.teacher = lesson.teacher;
       current.requiredActivities = Object.hasOwn(lesson, 'activityResult');
       roomFromUrl = room;
       if (!fixedEntry) {
@@ -1119,11 +1121,62 @@ async function refreshDeviceLists() {
       select.value = activeId;
     }
   }
+  return allDevices;
+}
+
+async function recoverTeacherMic(track) {
+  if (recoveringMic === track) return;
+  recoveringMic = track;
+  const current = session;
+  const generation = deviceGeneration;
+  const active = mic => session === current && deviceGeneration === generation &&
+    devices.mic === mic && recoveringMic === track;
+  let replacement;
+  try {
+    status('麥克風已中斷，正在尋找內建麥克風…', { tone: 'warn' });
+    const inputs = await navigator.mediaDevices.enumerateDevices();
+    if (!active(track)) return;
+    const excluded = ['default', 'communications', track.getSettings().deviceId];
+    const candidates = inputs.filter(({ kind, deviceId, label }) =>
+      kind === 'audioinput' && deviceId && !excluded.includes(deviceId) &&
+      !/USB|Bluetooth|藍牙|耳機|headset|webcam|virtual|external|外接/i.test(label));
+    const backup = candidates.find(input => /內建|內置|内置|built[ -]?in|internal|integrated/i.test(input.label))
+      ?? candidates.find(input => /microphone array|麥克風陣列|麦克风阵列/i.test(input.label));
+    if (!backup) throw new Error('找不到內建麥克風');
+    const stream = await navigator.mediaDevices.getUserMedia(buildMediaConstraints('mic', backup.deviceId));
+    [replacement] = stream.getAudioTracks();
+    if (!active(track)) {
+      replacement?.stop();
+      return;
+    }
+    if (replacement?.readyState !== 'live') throw new Error('內建麥克風無法使用');
+    devices.mic = replacement;
+    bindTrackEnded('mic', replacement);
+    track.stop();
+    await syncTracks();
+    if (!active(replacement)) return;
+    // Keep the teacher's saved preference for the next page load.
+    selectedDevices.mic = backup.deviceId;
+    updateControls();
+    status(`麥克風已中斷，已自動切換至內建麥克風（${backup.label}）。`, { tone: 'warn', duration: 12000 });
+  } catch {
+    if (!active(track) && !(replacement && active(replacement))) return;
+    stopDevice('mic');
+    status('麥克風已中斷，無法自動切換至內建麥克風。請在「課堂工具」選擇來源後重新開啟。', { tone: 'warn', persist: true });
+    syncTracks().catch(report);
+  } finally {
+    if (recoveringMic === track) recoveringMic = null;
+    void refreshDeviceLists();
+  }
 }
 
 function bindTrackEnded(key, track) {
   track.onended = () => {
     if (devices[key] !== track) return;
+    if (key === 'mic' && session?.teacher && track.enabled) {
+      void recoverTeacherMic(track);
+      return;
+    }
     stopDevice(key);
     if (key !== 'share') {
       const label = key === 'mic' ? '麥克風' : '相機';
@@ -1135,6 +1188,7 @@ function bindTrackEnded(key, track) {
 }
 
 async function switchDeviceSource(key, nextDeviceId) {
+  if (key === 'mic') recoveringMic = null;
   const current = session;
   const generation = deviceGeneration;
   const previousId = selectedDevices[key];
@@ -1272,7 +1326,17 @@ for (const [key, selects] of Object.entries(deviceSourceSelects)) {
     });
   }
 }
-navigator.mediaDevices?.addEventListener?.('devicechange', refreshDeviceLists);
+navigator.mediaDevices?.addEventListener?.('devicechange', async () => {
+  const mic = devices.mic;
+  const id = mic?.getSettings().deviceId;
+  const inputs = await refreshDeviceLists();
+  if (session?.teacher && mic && mic === devices.mic && mic.enabled &&
+      id && id !== 'default' && id !== 'communications' &&
+      inputs?.some(input => input.kind === 'audioinput' && input.deviceId) &&
+      !inputs.some(input => input.deviceId === id)) {
+    void recoverTeacherMic(mic);
+  }
+});
 window.addEventListener('focus', refreshDeviceLists);
 view['light-tools-menu'].addEventListener('toggle', event => {
   if (event.newState === 'open') void refreshDeviceLists();
